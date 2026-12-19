@@ -73,7 +73,7 @@ Describe '設定檔名稱（第 3、12 項）' {
     It '可以只改大小寫' {
         Save-OcfProfile -Name 'case' -Data @{ x = 1 } | Out-Null
         Rename-OcfProfile -Name 'case' -NewName 'Case' | Out-Null
-        (Get-OcfProfiles | Where-Object Name -ceq 'Case').Count | Should -Be 1
+        @(Get-OcfProfiles | Where-Object Name -ceq 'Case').Count | Should -Be 1
     }
 }
 
