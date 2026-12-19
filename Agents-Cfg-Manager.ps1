@@ -2,16 +2,17 @@
 #  Agents-Cfg-Manager.ps1 - OpenCode 設定檔複製工具（CLI）
 #  選單模式：直接執行，依選單操作
 #  Auto 模式：
-#    -Mode pack    -SourceRoot <dir> [-OutZip <zip>| -ZipDir <dir>] [-Profile <名>] [-Item a,b,c] [-Label <l>] [-IncludeAuth] [-DryRun] [-Yes]
+#    -Mode pack    -SourceRoot <dir> [-OutZip <zip>| -ZipDir <dir> [-NamePattern <樣式>]] [-Profile <名>] [-Item a,b,c] [-Label <l>] [-IncludeAuth] [-DryRun] [-Yes]
+#                  同名 ZIP 已存在時會先問；加 -Yes 直接覆蓋
 #    -Mode list    -Zip <zip>
 #    -Mode unpack  -Zip <zip> -TargetRoot <dir> [-DryRun] [-NoBackup] [-Yes]
 #    -Mode copy    -SourceRoot <dir> -TargetRoot <dir> [-Profile <名>] [-Item a,b,c] [-DryRun] [-NoBackup] [-Yes]
 #    -Mode profile [-Action list|show|delete|save] [-Name <設定檔名>]
-#  成功 exit 0 / 失敗 exit 1
+#  成功 exit 0 / 失敗或有檔案沒處理成功 exit 1
 # ============================================================
 param(
     [ValidateSet('','pack','list','unpack','copy','profile')] [string]$Mode = '',
-    [string]$SourceRoot, [string]$TargetRoot, [string]$Zip, [string]$OutZip, [string]$ZipDir,
+    [string]$SourceRoot, [string]$TargetRoot, [string]$Zip, [string]$OutZip, [string]$ZipDir, [string]$NamePattern,
     [string]$Profile = '', [string[]]$Item, [string]$Label = '',
     [ValidateSet('','list','show','delete','save')] [string]$Action = 'list',
     [string]$Name = '',
@@ -24,11 +25,34 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 . (Join-Path $PSScriptRoot 'CfgCore.ps1')
 if ($DataDir) { Initialize-OcfData -Override $DataDir | Out-Null }
 if ($Version) { Write-Output $script:OcfToolVersion; exit 0 }
+# -File 呼叫時 -Item a,b 會變成一個字串，這裡統一用逗號拆開
+if ($Item) { $Item = @($Item | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
 
 function Write-Hdr([string]$t)  { Write-Host ''; Write-Host "== $t ==" -ForegroundColor Cyan }
 function Write-Ok([string]$t)   { Write-Host $t -ForegroundColor Green }
 function Write-Warn2([string]$t){ Write-Host $t -ForegroundColor Yellow }
 function Write-Err2([string]$t) { Write-Host $t -ForegroundColor Red }
+
+$script:ActionName = @{ pack = '打包'; unpack = '還原'; copy = '部署複製' }
+$script:StatusName = @{ ok = '成功'; partial = '部分失敗'; fail = '失敗' }
+
+# 顯示失敗清單並回傳狀態（ok / partial / fail）
+function Show-JobResult($Res, [string]$What) {
+    $status = Get-OcfResultStatus -Written $Res.Count -Failures $Res.Failures
+    if ($status -eq 'ok') { Write-Ok ("完成：{0} {1} 檔" -f $What, $Res.Count) }
+    else {
+        Write-Warn2 ("{0}：{1} 檔成功，{2} 檔失敗" -f $script:StatusName[$status], $Res.Count, @($Res.Failures).Count)
+        @($Res.Failures) | Select-Object -First 20 | ForEach-Object { Write-Warn2 "  失敗：$_" }
+    }
+    $status
+}
+
+function Confirm-ZipOverwrite([string]$ZipPath, [switch]$Auto) {
+    if (-not (Test-Path -LiteralPath $ZipPath)) { return $true }
+    if ($Auto) { Write-Warn2 "覆蓋同名 ZIP：$ZipPath"; return $true }
+    $a = Read-Host "已經有同名的 ZIP（$ZipPath），要覆蓋嗎？(y/N)"
+    return ($a -match '^[yY]')
+}
 
 function Get-WorkingSet {
     $l = Get-OcfLastProfile
@@ -39,14 +63,30 @@ function Get-WorkingSet {
             items       = @(if ($l.items) { @($l.items) } else { @(Get-OcfDefaultItems) })
             includeAuth = [bool]$l.includeAuth
             zipDir      = $l.zipDir
+            namePattern = $l.namePattern
             targetRoot  = $l.targetRoot
+            copySourceRoot = if ($l.copySourceRoot) { $l.copySourceRoot } else { $l.sourceRoot }
+            copyTargetRoot = if ($l.copyTargetRoot) { $l.copyTargetRoot } else { '' }
         }
     } else {
+        $sug = Get-OcfSuggestedSourceRoot
         [pscustomobject]@{
-            sourceRoot=(Get-OcfSuggestedSourceRoot); label='project'
-            items=@(Get-OcfDefaultItems); includeAuth=$false; zipDir=''; targetRoot=''
+            sourceRoot=$sug; label='project'
+            items=@(Get-OcfDefaultItems); includeAuth=$false; zipDir=''; namePattern=''; targetRoot=''
+            copySourceRoot=$sug; copyTargetRoot=''
         }
     }
+}
+
+# 只改指定欄位，其他沿用上次條件（網頁和命令列共用 _last.json）
+function Merge-LastState([hashtable]$Patch) {
+    $base = [ordered]@{}
+    $l = Get-OcfLastProfile
+    if ($l) { foreach ($pp in $l.PSObject.Properties) { $base[$pp.Name] = $pp.Value } }
+    if (-not $base.Contains('items')) { $base['items'] = @(Get-OcfDefaultItems) }
+    foreach ($k in $Patch.Keys) { $base[$k] = $Patch[$k] }
+    $base['updated'] = (Get-Date -Format 's')
+    $base
 }
 
 function Show-ItemsTable([object[]]$Items, [string]$SourceRoot) {
@@ -94,11 +134,13 @@ function Invoke-PackFlow {
     Show-PackPreview $pv
     $go = Read-Host '執行打包？(Y/n)'
     if ($go -match '^[nN]') { return }
-    $res = Pack-Ocf -SourceRoot $src -OutZip $zipOut -Items $w.items -Label $w.label -IncludeAuth:$incAuth
-    Write-Ok ("完成: {0}（{1} 檔，zip {2}）" -f $res.Zip, $res.Count, (Format-OcfBytes $res.ZipBytes))
-    if ($res.Skipped -gt 0) { Write-Warn2 "跳過 $($res.Skipped) 檔（讀取失敗）" }
-    Save-OcfLastProfile ([ordered]@{ sourceRoot=$src; label=$w.label; items=@($w.items); includeAuth=$incAuth; zipDir=(Split-Path -Parent $res.Zip); targetRoot=$w.targetRoot; updated=(Get-Date -Format 's') })
-    Add-OcfHistory -Action 'pack' -Detail $w.label -Count $res.Count -Bytes $res.ZipBytes -Source $src -Target $res.Zip -Cli "Agents-Cfg-Manager.ps1 -Mode pack -SourceRoot '$src' -OutZip '$($res.Zip)'" | Out-Null
+    if (-not (Confirm-ZipOverwrite $pv.ZipOut)) { return }
+    $res = Pack-Ocf -SourceRoot $src -OutZip $zipOut -Items $w.items -Label $w.label -IncludeAuth:$incAuth -Overwrite
+    Write-Ok ("ZIP：{0}（{1}）" -f $res.Zip, (Format-OcfBytes $res.ZipBytes))
+    $status = Show-JobResult $res '打包'
+    Save-OcfLastProfile (Merge-LastState @{ sourceRoot=$src; includeAuth=$incAuth; zipDir=(Split-Path -Parent $res.Zip) })
+    $cli = Get-OcfCliCommand -Mode pack -SourceRoot $src -ZipDir (Split-Path -Parent $res.Zip) -Label $w.label -Items $w.items -IncludeAuth:$incAuth
+    Add-OcfHistory -Action 'pack' -Detail $w.label -Status $status -Count $res.Count -Bytes $res.ZipBytes -Source $src -Target $res.Zip -Cli $cli.Cli -CliHint $cli.Hint -Failures @($res.Failures) -Params ([ordered]@{ sourceRoot=$src; items=@($w.items); includeAuth=[bool]$incAuth; zipDir=(Split-Path -Parent $res.Zip); label=$w.label }) | Out-Null
 }
 
 function Invoke-ListFlow {
@@ -139,19 +181,22 @@ function Invoke-UnpackFlow {
     $go = Read-Host '執行解壓？(Y/n)'
     if ($go -match '^[nN]') { return }
     $res = Expand-Ocf -Zip $z -TargetRoot $tgt -NoBackup:$NoBackup
-    Write-Ok ("完成: 寫入 {0} 檔 → {1}" -f $res.Count, $res.TargetRoot)
-    if ($res.BackupRoot) { Write-Host "  舊檔備份於: $($res.BackupRoot)" }
-    Save-OcfLastProfile ([ordered]@{ sourceRoot=$w.sourceRoot; label=$w.label; items=@($w.items); includeAuth=$w.includeAuth; zipDir=$w.zipDir; targetRoot=$tgt; updated=(Get-Date -Format 's') })
-    Add-OcfHistory -Action 'unpack' -Detail (Split-Path -Leaf $z) -Count $res.Count -Source $z -Target $res.TargetRoot -Cli "Agents-Cfg-Manager.ps1 -Mode unpack -Zip '$z' -TargetRoot '$($res.TargetRoot)'" | Out-Null
+    $status = Show-JobResult $res "還原到 $($res.TargetRoot)"
+    if ($res.BackupRoot) { Write-Host "  舊檔備份在：$($res.BackupRoot)" }
+    Save-OcfLastProfile (Merge-LastState @{ targetRoot=$tgt })
+    $cli = Get-OcfCliCommand -Mode unpack -Zip $z -TargetRoot $res.TargetRoot -NoBackup:$NoBackup
+    Add-OcfHistory -Action 'unpack' -Detail (Split-Path -Leaf $z) -Status $status -Count $res.Count -Bytes $res.Bytes -Source $z -Target $res.TargetRoot -Cli $cli.Cli -Failures @($res.Failures) -Params ([ordered]@{ zip=$z; targetRoot=$tgt; noBackup=[bool]$NoBackup }) | Out-Null
 }
 
 function Invoke-CopyFlow {
     Write-Hdr '部署複製（目錄 → 目錄，只新增/覆蓋，不刪除）'
     $w = Get-WorkingSet
-    $src = Read-Host "來源根目錄 [Enter = $($w.sourceRoot)]"
-    if (-not $src) { $src = $w.sourceRoot }
+    $src = Read-Host "來源根目錄 [Enter = $($w.copySourceRoot)]"
+    if (-not $src) { $src = $w.copySourceRoot }
     Show-ItemsTable $w.items $src
-    $tgt = Read-Host '目標根目錄（例如新規畫的 repo）'
+    $tgtHint = if ($w.copyTargetRoot) { " [Enter = $($w.copyTargetRoot)]" } else { '（例如新規畫的 repo）' }
+    $tgt = Read-Host "目標根目錄$tgtHint"
+    if (-not $tgt) { $tgt = $w.copyTargetRoot }
     if (-not $tgt) { return }
 
     $pv = Copy-Ocf -SourceRoot $src -TargetRoot $tgt -Items $w.items -DryRun
@@ -164,9 +209,11 @@ function Invoke-CopyFlow {
     $go = Read-Host '執行複製？(Y/n)'
     if ($go -match '^[nN]') { return }
     $res = Copy-Ocf -SourceRoot $src -TargetRoot $tgt -Items $w.items -NoBackup:$NoBackup
-    Write-Ok ("完成: 寫入 {0} 檔 → {1}" -f $res.Count, $res.TargetRoot)
-    if ($res.BackupRoot) { Write-Host "  舊檔備份於: $($res.BackupRoot)" }
-    Add-OcfHistory -Action 'copy' -Count $res.Count -Source $src -Target $res.TargetRoot -Cli "Agents-Cfg-Manager.ps1 -Mode copy -SourceRoot '$src' -TargetRoot '$($res.TargetRoot)'" | Out-Null
+    $status = Show-JobResult $res "複製到 $($res.TargetRoot)"
+    if ($res.BackupRoot) { Write-Host "  舊檔備份在：$($res.BackupRoot)" }
+    Save-OcfLastProfile (Merge-LastState @{ copySourceRoot=$src; copyTargetRoot=$tgt })
+    $cli = Get-OcfCliCommand -Mode copy -SourceRoot $res.SourceRoot -TargetRoot $res.TargetRoot -Items $w.items -NoBackup:$NoBackup
+    Add-OcfHistory -Action 'copy' -Status $status -Count $res.Count -Bytes $res.Bytes -Source $res.SourceRoot -Target $res.TargetRoot -Cli $cli.Cli -CliHint $cli.Hint -Failures @($res.Failures) -Params ([ordered]@{ sourceRoot=$src; targetRoot=$tgt; items=@($w.items); noBackup=[bool]$NoBackup }) | Out-Null
 }
 
 function Invoke-ScopeEditor {
@@ -217,10 +264,13 @@ function Invoke-ScopeEditor {
             'u' { $incAuth = -not $incAuth }
             's' {
                 $n = Read-Host '設定檔名稱'
-                if (Test-OcfProfileName $n) {
-                    Save-OcfProfile -Name $n -Data ([ordered]@{ sourceRoot=$w.sourceRoot; label=$w.label; items=@($items.ToArray()); includeAuth=$incAuth; zipDir=$w.zipDir; targetRoot=$w.targetRoot; updated=(Get-Date -Format 's') })
-                    Write-Ok "已儲存設定檔: $n"
-                } else { Write-Err2 '名稱不合法（不可含 \ / : * ? " < > |）' }
+                $nameErr = Get-OcfProfileNameError $n
+                if ($nameErr) { Write-Err2 $nameErr }
+                else {
+                    if ((Test-Path -LiteralPath (Get-OcfProfilePath -Name $n)) -and ((Read-Host "已經有設定檔「$n」，要覆蓋嗎？(y/N)") -notmatch '^[yY]')) { break }
+                    Save-OcfProfile -Name $n -Data (Merge-LastState @{ sourceRoot=$w.sourceRoot; label=$w.label; items=@($items.ToArray()); includeAuth=$incAuth }) | Out-Null
+                    Write-Ok "已儲存設定檔：$n"
+                }
             }
             'l' {
                 $profiles = @(Get-OcfProfiles)
@@ -237,7 +287,7 @@ function Invoke-ScopeEditor {
                 }
             }
             'b' {
-                Save-OcfLastProfile ([ordered]@{ sourceRoot=$w.sourceRoot; label=$w.label; items=@($items.ToArray()); includeAuth=$incAuth; zipDir=$w.zipDir; targetRoot=$w.targetRoot; updated=(Get-Date -Format 's') })
+                Save-OcfLastProfile (Merge-LastState @{ sourceRoot=$w.sourceRoot; label=$w.label; items=@($items.ToArray()); includeAuth=$incAuth })
                 return
             }
         }
@@ -256,7 +306,9 @@ function Invoke-ProfileFlow {
     $op = Read-Host '動作: l=設為目前條件 d=刪除'
     if ($op -eq 'l') {
         $d = $profiles[$idx].Data
-        Save-OcfLastProfile ([ordered]@{ sourceRoot=$d.sourceRoot; label=$d.label; items=@($d.items); includeAuth=[bool]$d.includeAuth; zipDir=$d.zipDir; targetRoot=$d.targetRoot; updated=(Get-Date -Format 's') })
+        if (-not $d) { Write-Err2 '這個設定檔內容壞掉了，無法讀取'; return }
+        $patch = @{}; foreach ($pp in $d.PSObject.Properties) { $patch[$pp.Name] = $pp.Value }
+        Save-OcfLastProfile (Merge-LastState $patch)
         Write-Ok "已設為目前條件: $($profiles[$idx].Name)"
     } elseif ($op -eq 'd') {
         Remove-OcfProfile -Name $profiles[$idx].Name
@@ -270,7 +322,10 @@ function Invoke-HistoryFlow {
     if ($h.Count -eq 0) { Write-Warn2 '尚無紀錄'; return }
     $i = 0
     foreach ($e in $h) {
-        Write-Host ("  {0,3}. [{1}] {2,-6} {3,-10} {4,5}檔 {5,10} {6}  {7} -> {8}" -f $i, $e.time, $e.action, $e.status, $e.count, (Format-OcfBytes $e.bytes), $e.detail, $e.source, $e.target)
+        $an = if ($script:ActionName[[string]$e.action]) { $script:ActionName[[string]$e.action] } else { $e.action }
+        $sn = if ($script:StatusName[[string]$e.status]) { $script:StatusName[[string]$e.status] } else { $e.status }
+        Write-Host ("  {0,3}. [{1}] {2,-6} {3,-6} {4,5}檔 {5,10} {6}  {7} -> {8}" -f $i, $e.time, $an, $sn, $e.count, (Format-OcfBytes $e.bytes), $e.detail, $e.source, $e.target)
+        if ($e.error) { Write-Warn2 "        錯誤：$($e.error)" }
         $i++
     }
     $op = Read-Host '編號刪除 / c 清空 / Enter 返回'
@@ -302,29 +357,40 @@ function Invoke-Auto {
                 if ($Item) { $items = @($Item) }
                 elseif ($Profile) {
                     $pd = Get-OcfProfile -Name $Profile
-                    if (-not $pd) { throw "找不到設定檔: $Profile" }
+                    if (-not $pd) { throw "找不到設定檔：$Profile" }
                     $items = @($pd.items)
                     if (-not $SourceRoot -and $pd.sourceRoot) { $SourceRoot = $pd.sourceRoot }
                     if (-not $Label -and $pd.label) { $Label = $pd.label }
                     if (-not $ZipDir -and $pd.zipDir) { $ZipDir = $pd.zipDir }
+                    if (-not $NamePattern -and $pd.namePattern) { $NamePattern = $pd.namePattern }
                     if (-not $PSBoundParameters.ContainsKey('IncludeAuth') -and $pd.includeAuth) { $IncludeAuth = $true }
                 }
                 else { $items = @(Get-OcfDefaultItems) }
                 if (-not $Label) { $Label = 'project' }
                 if (-not $SourceRoot) { throw '需要 -SourceRoot（或可用的 -Profile）' }
-                $pv = Pack-Ocf -SourceRoot $SourceRoot -OutZip $OutZip -ZipDir $ZipDir -Items $items -Label $Label -IncludeAuth:$IncludeAuth -DryRun
+                $pv = Pack-Ocf -SourceRoot $SourceRoot -OutZip $OutZip -ZipDir $ZipDir -NamePattern $NamePattern -Items $items -Label $Label -IncludeAuth:$IncludeAuth -DryRun
                 if ($DryRun) {
                     Show-PackPreview $pv
+                    if ($pv.ZipExists) { Write-Warn2 "注意：已經有同名的 ZIP：$($pv.ZipOut)" }
                 } else {
                     if (-not $Yes) {
                         Show-PackPreview $pv
                         $go = Read-Host '執行打包？(Y/n)'
                         if ($go -match '^[nN]') { exit 0 }
                     }
-                    $res = Pack-Ocf -SourceRoot $SourceRoot -OutZip $OutZip -ZipDir $ZipDir -Items $items -Label $Label -IncludeAuth:$IncludeAuth
-                    Write-Ok ("完成: {0}（{1} 檔，zip {2}）" -f $res.Zip, $res.Count, (Format-OcfBytes $res.ZipBytes))
-                    if ($res.Failures.Count -gt 0) { $res.Failures | ForEach-Object { Write-Warn2 "跳過: $_" } }
-                    Add-OcfHistory -Action 'pack' -Detail $Label -Profile $Profile -Count $res.Count -Bytes $res.ZipBytes -Source $SourceRoot -Target $res.Zip -Cli "Agents-Cfg-Manager.ps1 -Mode pack -SourceRoot '$SourceRoot' -OutZip '$($res.Zip)'" | Out-Null
+                    if (-not (Confirm-ZipOverwrite $pv.ZipOut -Auto:$Yes)) { exit 0 }
+                    $params = [ordered]@{ sourceRoot=$SourceRoot; items=@($items); includeAuth=[bool]$IncludeAuth; zipDir=$ZipDir; namePattern=$NamePattern; label=$Label }
+                    try {
+                        $res = Pack-Ocf -SourceRoot $SourceRoot -OutZip $pv.ZipOut -Items $items -Label $Label -IncludeAuth:$IncludeAuth -Overwrite
+                    } catch {
+                        Add-OcfHistory -Action 'pack' -Detail $Label -Status 'fail' -Profile $Profile -Source $SourceRoot -Target $pv.ZipOut -ErrorText (Format-OcfError $_) -Params $params | Out-Null
+                        throw
+                    }
+                    Write-Ok ("ZIP：{0}（{1}）" -f $res.Zip, (Format-OcfBytes $res.ZipBytes))
+                    $status = Show-JobResult $res '打包'
+                    $cli = Get-OcfCliCommand -Mode pack -Profile $Profile -SourceRoot $SourceRoot -ZipDir (Split-Path -Parent $res.Zip) -NamePattern $NamePattern -Label $Label -Items $items -IncludeAuth:$IncludeAuth
+                    Add-OcfHistory -Action 'pack' -Detail $Label -Status $status -Profile $Profile -Count $res.Count -Bytes $res.ZipBytes -Source $SourceRoot -Target $res.Zip -Cli $cli.Cli -CliHint $cli.Hint -Failures @($res.Failures) -Params $params | Out-Null
+                    if ($status -ne 'ok') { exit 1 }
                 }
             }
             'list' {
@@ -339,33 +405,50 @@ function Invoke-Auto {
                 if (-not $Zip) { throw '需要 -Zip' }
                 if (-not $TargetRoot) { throw '需要 -TargetRoot' }
                 $pv = Expand-Ocf -Zip $Zip -TargetRoot $TargetRoot -DryRun
-                Write-Host "預覽: $($pv.Count) 檔（新增 $($pv.New) / 覆蓋 $($pv.Overwrite)）→ $($pv.TargetRoot)"
-                if ($DryRun) { $pv.OverwriteList | ForEach-Object { Write-Host "  覆蓋: $_" }; return }
+                $mk = if ($pv.WillCreate) { '（資料夾會新建）' } else { '' }
+                Write-Host "預覽: $($pv.Count) 檔（新增 $($pv.New) / 覆蓋 $($pv.Overwrite)）→ $($pv.TargetRoot)$mk"
+                if ($DryRun) { $pv.OverwriteList | ForEach-Object { Write-Host "  覆蓋: $_" }; exit 0 }
                 if (-not $Yes) { $go = Read-Host '執行解壓？(Y/n)'; if ($go -match '^[nN]') { exit 0 } }
-                $res = Expand-Ocf -Zip $Zip -TargetRoot $TargetRoot -NoBackup:$NoBackup
-                Write-Ok "完成: 寫入 $($res.Count) 檔 → $($res.TargetRoot)"
-                if ($res.BackupRoot) { Write-Host "舊檔備份於: $($res.BackupRoot)" }
-                Add-OcfHistory -Action 'unpack' -Detail (Split-Path -Leaf $Zip) -Count $res.Count -Source $Zip -Target $res.TargetRoot -Cli "Agents-Cfg-Manager.ps1 -Mode unpack -Zip '$Zip' -TargetRoot '$TargetRoot'" | Out-Null
+                $params = [ordered]@{ zip=$Zip; targetRoot=$TargetRoot; noBackup=[bool]$NoBackup }
+                try { $res = Expand-Ocf -Zip $Zip -TargetRoot $TargetRoot -NoBackup:$NoBackup }
+                catch {
+                    Add-OcfHistory -Action 'unpack' -Detail (Split-Path -Leaf $Zip) -Status 'fail' -Source $Zip -Target $TargetRoot -ErrorText (Format-OcfError $_) -Params $params | Out-Null
+                    throw
+                }
+                $status = Show-JobResult $res "還原到 $($res.TargetRoot)"
+                if ($res.BackupRoot) { Write-Host "舊檔備份在：$($res.BackupRoot)" }
+                $cli = Get-OcfCliCommand -Mode unpack -Zip $Zip -TargetRoot $res.TargetRoot -NoBackup:$NoBackup
+                Add-OcfHistory -Action 'unpack' -Detail (Split-Path -Leaf $Zip) -Status $status -Count $res.Count -Bytes $res.Bytes -Source $Zip -Target $res.TargetRoot -Cli $cli.Cli -Failures @($res.Failures) -Params $params | Out-Null
+                if ($status -ne 'ok') { exit 1 }
             }
             'copy' {
                 $items = $null
                 if ($Item) { $items = @($Item) }
                 elseif ($Profile) {
                     $pd = Get-OcfProfile -Name $Profile
-                    if (-not $pd) { throw "找不到設定檔: $Profile" }
+                    if (-not $pd) { throw "找不到設定檔：$Profile" }
                     $items = @($pd.items)
-                    if (-not $SourceRoot -and $pd.sourceRoot) { $SourceRoot = $pd.sourceRoot }
+                    if (-not $SourceRoot) { $SourceRoot = if ($pd.copySourceRoot) { $pd.copySourceRoot } else { $pd.sourceRoot } }
+                    if (-not $TargetRoot -and $pd.copyTargetRoot) { $TargetRoot = $pd.copyTargetRoot }
                 } else { $items = @(Get-OcfDefaultItems) }
                 if (-not $SourceRoot) { throw '需要 -SourceRoot（或可用的 -Profile）' }
                 if (-not $TargetRoot) { throw '需要 -TargetRoot' }
                 $pv = Copy-Ocf -SourceRoot $SourceRoot -TargetRoot $TargetRoot -Items $items -DryRun
-                Write-Host "預覽: $($pv.Count) 檔（新增 $($pv.New) / 覆蓋 $($pv.Overwrite)）→ $($pv.TargetRoot)"
-                if ($DryRun) { $pv.OverwriteList | ForEach-Object { Write-Host "  覆蓋: $_" }; return }
+                $mk = if ($pv.WillCreate) { '（資料夾會新建）' } else { '' }
+                Write-Host "預覽: $($pv.Count) 檔（新增 $($pv.New) / 覆蓋 $($pv.Overwrite)）→ $($pv.TargetRoot)$mk"
+                if ($DryRun) { $pv.OverwriteList | ForEach-Object { Write-Host "  覆蓋: $_" }; exit 0 }
                 if (-not $Yes) { $go = Read-Host '執行複製？(Y/n)'; if ($go -match '^[nN]') { exit 0 } }
-                $res = Copy-Ocf -SourceRoot $SourceRoot -TargetRoot $TargetRoot -Items $items -NoBackup:$NoBackup
-                Write-Ok "完成: 寫入 $($res.Count) 檔 → $($res.TargetRoot)"
-                if ($res.BackupRoot) { Write-Host "舊檔備份於: $($res.BackupRoot)" }
-                Add-OcfHistory -Action 'copy' -Profile $Profile -Count $res.Count -Source $SourceRoot -Target $res.TargetRoot -Cli "Agents-Cfg-Manager.ps1 -Mode copy -SourceRoot '$SourceRoot' -TargetRoot '$TargetRoot'" | Out-Null
+                $params = [ordered]@{ sourceRoot=$SourceRoot; targetRoot=$TargetRoot; items=@($items); noBackup=[bool]$NoBackup }
+                try { $res = Copy-Ocf -SourceRoot $SourceRoot -TargetRoot $TargetRoot -Items $items -NoBackup:$NoBackup }
+                catch {
+                    Add-OcfHistory -Action 'copy' -Status 'fail' -Profile $Profile -Source $SourceRoot -Target $TargetRoot -ErrorText (Format-OcfError $_) -Params $params | Out-Null
+                    throw
+                }
+                $status = Show-JobResult $res "複製到 $($res.TargetRoot)"
+                if ($res.BackupRoot) { Write-Host "舊檔備份在：$($res.BackupRoot)" }
+                $cli = Get-OcfCliCommand -Mode copy -Profile $Profile -SourceRoot $res.SourceRoot -TargetRoot $res.TargetRoot -Items $items -NoBackup:$NoBackup
+                Add-OcfHistory -Action 'copy' -Status $status -Profile $Profile -Count $res.Count -Bytes $res.Bytes -Source $res.SourceRoot -Target $res.TargetRoot -Cli $cli.Cli -CliHint $cli.Hint -Failures @($res.Failures) -Params $params | Out-Null
+                if ($status -ne 'ok') { exit 1 }
             }
             'profile' {
                 switch ($Action) {
@@ -384,7 +467,7 @@ function Invoke-Auto {
                         if (-not $Name) { throw '-Mode profile -Action save 需要 -Name' }
                         $items = if ($Item) { @($Item) } else { @(Get-OcfDefaultItems) }
                         $src = if ($SourceRoot) { $SourceRoot } else { Get-OcfSuggestedSourceRoot }
-                        Save-OcfProfile -Name $Name -Data ([ordered]@{ sourceRoot=$src; label='project'; items=$items; includeAuth=[bool]$IncludeAuth; zipDir=$ZipDir; targetRoot=$TargetRoot; updated=(Get-Date -Format 's') }) | Out-Null
+                        Save-OcfProfile -Name $Name -Data ([ordered]@{ sourceRoot=$src; label='project'; items=$items; includeAuth=[bool]$IncludeAuth; zipDir=$ZipDir; namePattern=$NamePattern; targetRoot=$TargetRoot; updated=(Get-Date -Format 's') }) | Out-Null
                         Write-Ok "已儲存設定檔: $Name"
                     }
                 }
@@ -392,7 +475,7 @@ function Invoke-Auto {
         }
         exit 0
     } catch {
-        Write-Err2 "錯誤: $($_.Exception.Message)"
+        Write-Err2 "錯誤：$(Format-OcfError $_)"
         exit 1
     }
 }
@@ -417,6 +500,6 @@ while ($true) {
             '0' { return }
         }
     } catch {
-        Write-Err2 "錯誤: $($_.Exception.Message)"
+        Write-Err2 "錯誤：$(Format-OcfError $_)"
     }
 }

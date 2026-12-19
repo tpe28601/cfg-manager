@@ -3,197 +3,215 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f3f5f9">
 <title>Agents Cfg Manager</title>
 <link rel="stylesheet" href="/ui-kit.css">
 <link rel="stylesheet" href="/style.css">
-<!-- 深淺色／強調色：網址 ?theme=&accent=（Hub 嵌入時帶入）> 本機記憶 > 跟隨系統；?embedded=1 隱藏工具標題列 -->
+<!-- 深淺色／強調色／風格：網址 ?theme=&accent=&style=（Hub 嵌入時帶入）> 本機記憶 > 預設；?embedded=1 隱藏工具標題 -->
 <script src="/tb-theme.js" data-tb-tool></script>
 </head>
 <body class="tb-app">
-<div class="tool-header">
-  <header class="tool-topbar tb-hide-embedded">
-    <div class="tool-topbar__brand"><span class="tb-card__icon"><i data-tb-icon="package" data-size="17"></i></span>Agents Cfg Manager</div>
-    <div class="tb-row tb-row--end tool-topbar__controls">
-      <span id="server-port" class="tool-topbar__port">本機服務 port —</span>
-      <button id="standalone-update" class="tb-btn tb-btn--icon tb-hidden" type="button" hidden><i data-tb-icon="download" aria-hidden="true"></i></button>
-      <span id="server-state" class="tb-badge" role="status">連線中…</span>
-      <button id="theme-toggle" class="tb-btn tb-btn--icon" type="button" aria-label="切換主題"><i data-tb-icon="sun"></i></button>
+<div class="ac-shell">
+  <!-- 頁首：分頁、目前設定檔、服務狀態；嵌在 Hub 時藏標題與深淺色按鈕 -->
+  <header class="tb-appbar ac-appbar">
+    <div class="tb-appbar__brand"><span class="ac-logo"><i data-tb-icon="package" data-size="16"></i></span><span class="tb-appbar__title">Agents Cfg Manager</span><span class="tb-appbar__ver" id="appVer"></span></div>
+    <nav class="tb-appbar__tabs" id="pageTabs" aria-label="分頁">
+      <button class="tb-tab" type="button" data-tab="pg-pack"><i data-tb-icon="package" data-size="15"></i>打包</button>
+      <button class="tb-tab" type="button" data-tab="pg-restore"><i data-tb-icon="folder-open" data-size="15"></i>還原</button>
+      <button class="tb-tab" type="button" data-tab="pg-copy"><i data-tb-icon="copy" data-size="15"></i>部署複製</button>
+      <button class="tb-tab" type="button" data-tab="pg-log"><i data-tb-icon="history" data-size="15"></i>紀錄</button>
+    </nav>
+    <div class="tb-appbar__end">
+      <label class="tb-context ac-ctx" title="設定檔：來源、範圍、輸出與目標一起存，命令列用 -Profile 也能用"><span class="tb-context__label">設定檔</span>
+        <select id="profileSel" aria-label="設定檔"></select>
+      </label>
+      <button class="tb-btn tb-btn--ghost tb-btn--icon tb-btn--sm" type="button" id="profileMenu" title="設定檔：另存、覆寫、改名、刪除" aria-label="設定檔選單"><i data-tb-icon="ellipsis"></i></button>
+      <button id="standalone-update" class="tb-btn tb-btn--ghost tb-btn--icon tb-hidden tb-hide-embedded" type="button" hidden><i data-tb-icon="download" aria-hidden="true"></i></button>
+      <span class="tb-svc tb-hide-embedded" id="svc" role="status"><span class="tb-dot" id="svcDot"></span><span id="svcText">連線中…</span></span>
+      <button class="tb-btn tb-btn--ghost tb-btn--icon tb-hide-embedded" type="button" id="modeBtn" title="切換深淺色" aria-label="切換深淺色"><i data-tb-icon="sun"></i></button>
     </div>
   </header>
-  <nav id="tabs" class="tb-tabs tool-tabs" aria-label="Agents Cfg Manager 分頁">
-    <button class="tb-tab is-active" data-tab="pack" aria-pressed="true"><i data-tb-icon="package" data-anim="bounce"></i><span>打包</span></button>
-    <button class="tb-tab" data-tab="unpack" aria-pressed="false"><i data-tb-icon="folder-open" data-anim="pop"></i><span>解壓還原</span></button>
-    <button class="tb-tab" data-tab="copy" aria-pressed="false"><i data-tb-icon="copy" data-anim="nudge"></i><span>部署複製</span></button>
-    <button class="tb-tab" data-tab="profiles" aria-pressed="false"><i data-tb-icon="bookmark" data-anim="pop"></i><span>設定檔</span></button>
-    <button class="tb-tab" data-tab="history" aria-pressed="false"><i data-tb-icon="history" data-anim="spin"></i><span>歷史</span></button>
-  </nav>
-</div>
 
-<main class="ac-main">
-  <!-- ================= 打包 ================= -->
-  <section id="page-pack" class="page active">
-    <div class="tb-card">
-      <h2>打包來源與範圍</h2>
-      <div class="ac-row">
-        <label for="pack-src">來源根目錄</label>
-        <input class="tb-input tb-input--mono" id="pack-src" type="text" spellcheck="false">
-        <button type="button" class="tb-btn" id="pack-src-browse"><i data-tb-icon="folder" data-anim="bounce"></i>瀏覽…</button>
-        <select class="tb-input" id="pack-preset" aria-label="載入內建範圍">
-          <option value="">載入內建範圍…</option>
-          <option value="project">專案（opencode.json / AGENTS.md / Ai-Data / .opencode）</option>
-          <option value="global">全域（~\.config\opencode）</option>
-          <option value="all">全部（專案＋全域，自訂 base）</option>
-        </select>
-      </div>
-      <div class="ac-row ac-section-heading">
-        <h3 id="scope-heading">工作範圍</h3>
-        <button type="button" class="tb-btn" id="scope-preview"><i data-tb-icon="eye" data-anim="pop"></i>預覽檔案清單</button>
-      </div>
-      <div class="tb-table-wrap" role="region" aria-label="工作範圍" tabindex="0">
-        <table class="tb-table ac-table" id="scope-table">
-          <thead><tr><th style="width:3em">用</th><th>項目（相對路徑，可用 * ?）</th><th style="width:22%">排除樣式（逗號分隔）</th><th style="width:4em"></th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-      <div class="ac-actions">
-        <input class="tb-input tb-input--mono" aria-label="新增項目路徑" id="new-item-path" type="text" placeholder="新增項目，例：README.md、skills、Ai-Data\kb\*.md">
-        <input class="tb-input tb-input--mono ac-input-short" aria-label="新增項目的排除樣式" id="new-item-exclude" type="text" placeholder="排除樣式（可留空）">
-        <button type="button" class="tb-btn" id="scope-add"><i data-tb-icon="plus" data-anim="pop"></i>新增</button>
-        <label class="tb-check"><input type="checkbox" id="pack-auth"> 一併收錄 auth.json</label>
-      </div>
-    </div>
+  <main class="ac-main">
+    <!-- ================= 打包 ================= -->
+    <section class="ac-page ac-page--dock" id="pg-pack" hidden>
+      <div class="tb-page-head"><div><h1 class="tb-page-head__title">打包</h1>
+        <div class="tb-page-head__sub">把 agent 設定檔壓成一個 ZIP，附檔案清單。只讀來源，不改任何檔案。</div></div></div>
 
-    <div class="tb-card">
-      <h2>輸出</h2>
-      <div class="ac-row">
-        <label for="pack-zipdir">輸出資料夾</label>
-        <input class="tb-input tb-input--mono" id="pack-zipdir" type="text" spellcheck="false">
-        <button type="button" class="tb-btn" id="pack-zipdir-browse"><i data-tb-icon="folder" data-anim="bounce"></i>瀏覽…</button>
-        <label for="pack-namepat">檔名樣式</label>
-        <input class="tb-input tb-input--mono ac-input-short" id="pack-namepat" type="text" value="agents-cfg_&lt;ts&gt;_&lt;label&gt;.zip">
+      <div class="tb-card tb-stack">
+        <div class="ac-step"><span class="ac-step__n">1</span><h2 class="tb-card__title">來源</h2></div>
+        <div class="tb-input-row"><input class="tb-input tb-input--mono" id="packSrc" spellcheck="false" autocomplete="off" aria-label="來源資料夾" placeholder="專案資料夾，例如 D:\Projects\my-app"><button class="tb-btn tb-btn--icon" type="button" id="packSrcBrowse" title="選資料夾" aria-label="選來源資料夾"><i data-tb-icon="folder-open"></i></button></div>
       </div>
-      <div class="ac-actions">
-        <button type="button" id="pack-dry" class="tb-btn"><i data-tb-icon="eye" data-anim="pop"></i>預覽（Dry-Run）</button>
-        <button type="button" id="pack-run" class="tb-btn tb-btn--primary"><i data-tb-icon="play" data-anim="nudge"></i>執行打包</button>
-        <button type="button" id="pack-save" class="tb-btn"><i data-tb-icon="save" data-anim="bounce"></i>儲存目前條件為設定檔…</button>
-      </div>
-      <pre id="pack-out" class="ac-output" tabindex="0" hidden></pre>
-    </div>
-  </section>
 
-  <!-- ================= 解壓 ================= -->
-  <section id="page-unpack" class="page">
-    <div class="tb-card">
-      <h2>壓縮包</h2>
-      <div class="ac-row">
-        <label for="unp-zip">壓縮包路徑</label>
-        <input class="tb-input tb-input--mono" id="unp-zip" type="text" placeholder="zip 完整路徑" spellcheck="false">
-        <button type="button" class="tb-btn" id="unp-zip-browse"><i data-tb-icon="folder" data-anim="bounce"></i>瀏覽…</button>
-        <button type="button" class="tb-btn" id="unp-load"><i data-tb-icon="search" data-anim="pop"></i>載入資訊</button>
+      <div class="tb-card tb-stack">
+        <div class="ac-step"><span class="ac-step__n">2</span><h2 class="tb-card__title">範圍</h2><span class="tb-badge" id="scopeBadge">0 項</span><span class="tb-spacer"></span>
+          <div class="tb-seg" role="group" aria-label="內建範圍" id="presetSeg">
+            <button class="tb-seg__btn" type="button" data-preset="project" title="opencode.json、AGENTS.md、Ai-Data、.opencode">專案</button>
+            <button class="tb-seg__btn" type="button" data-preset="global" title="~\.config\opencode 底下的設定">全域</button>
+            <button class="tb-seg__btn" type="button" data-preset="all" title="專案加上全域（全域項目預設不收）">專案＋全域</button>
+          </div>
+        </div>
+        <ul class="ac-scope" id="scopeList"></ul>
+        <div class="ac-addrow">
+          <input class="tb-input tb-input--mono" id="newPath" spellcheck="false" autocomplete="off" placeholder="新增項目，例如 README.md、skills、Ai-Data\kb\*.md" aria-label="新增項目">
+          <input class="tb-input tb-input--mono ac-addrow__ex" id="newEx" spellcheck="false" autocomplete="off" placeholder="排除，例如 *.log" aria-label="排除樣式">
+          <button class="tb-btn" type="button" id="addItem"><i data-tb-icon="plus"></i>新增</button>
+        </div>
+        <div class="tb-field__error" id="addErr" hidden></div>
+        <div class="tb-setting">
+          <div class="tb-setting__text"><div class="tb-setting__title">一併收錄 auth.json</div><div class="tb-setting__desc">裡面有模型服務的登入金鑰。只在要搬到自己的另一台電腦時才打開。</div></div>
+          <label class="tb-switch"><input type="checkbox" id="authSw" aria-label="一併收錄 auth.json"></label>
+        </div>
       </div>
-      <div id="unp-info" class="ac-output" tabindex="0" hidden></div>
-    </div>
-    <div class="tb-card">
-      <h2>還原目標</h2>
-      <div class="ac-row">
-        <label for="unp-tgt">目標根目錄</label>
-        <input class="tb-input tb-input--mono" id="unp-tgt" type="text" spellcheck="false">
-        <button type="button" class="tb-btn" id="unp-tgt-browse"><i data-tb-icon="folder" data-anim="bounce"></i>瀏覽…</button>
-        <label class="tb-check"><input type="checkbox" id="unp-nobackup"> 不備份直接覆蓋</label>
-      </div>
-      <div class="ac-actions">
-        <button type="button" id="unp-dry" class="tb-btn"><i data-tb-icon="eye" data-anim="pop"></i>預覽（Dry-Run）</button>
-        <button type="button" id="unp-run" class="tb-btn tb-btn--primary"><i data-tb-icon="play" data-anim="nudge"></i>執行解壓</button>
-        <label class="tb-check"><input type="radio" name="unp-mode" value="self" checked> 還原到壓縮包原本位置</label>
-        <label class="tb-check"><input type="radio" name="unp-mode" value="custom"> 自訂目標</label>
-      </div>
-      <pre id="unp-out" class="ac-output" tabindex="0" hidden></pre>
-    </div>
-  </section>
 
-  <!-- ================= 部署複製 ================= -->
-  <section id="page-copy" class="page">
-    <div class="tb-card">
-      <h2>部署複製</h2>
-      <p class="tb-small tb-muted">將來源目錄的檔案新增或覆蓋到目標目錄，不會刪除目標的其他檔案。</p>
-      <div class="ac-row">
-        <label for="cpy-src">來源根目錄</label>
-        <input class="tb-input tb-input--mono" id="cpy-src" type="text" spellcheck="false">
-        <button type="button" class="tb-btn" id="cpy-src-browse"><i data-tb-icon="folder" data-anim="bounce"></i>瀏覽…</button>
+      <div class="tb-card tb-stack">
+        <div class="ac-step"><span class="ac-step__n">3</span><h2 class="tb-card__title">輸出</h2></div>
+        <div class="ac-out">
+          <div class="tb-field"><label class="tb-field__label" for="zipDir">輸出資料夾</label>
+            <span class="tb-input-row"><input class="tb-input tb-input--mono" id="zipDir" spellcheck="false" autocomplete="off"><button class="tb-btn tb-btn--icon" type="button" id="zipDirBrowse" title="選資料夾" aria-label="選輸出資料夾"><i data-tb-icon="folder-open"></i></button></span></div>
+          <div class="tb-field"><label class="tb-field__label" for="namePat">檔名樣式</label>
+            <input class="tb-input tb-input--mono" id="namePat" spellcheck="false" autocomplete="off">
+            <span class="tb-field__hint">會產生 <b class="tb-mono" id="nameOut">—</b>。可用 &lt;ts&gt; 時間、&lt;label&gt; 範圍名稱。</span></div>
+        </div>
       </div>
-      <div class="ac-row">
-        <label for="cpy-tgt">目標根目錄</label>
-        <input class="tb-input tb-input--mono" id="cpy-tgt" type="text" placeholder="新規畫 repo 根目錄" spellcheck="false">
-        <button type="button" class="tb-btn" id="cpy-tgt-browse"><i data-tb-icon="folder" data-anim="bounce"></i>瀏覽…</button>
-        <label class="tb-check"><input type="checkbox" id="cpy-nobackup"> 不備份直接覆蓋</label>
-      </div>
-      <p class="hint">使用「打包」頁目前的工作範圍項目清單。</p>
-      <div class="ac-actions">
-        <button type="button" id="cpy-dry" class="tb-btn"><i data-tb-icon="eye" data-anim="pop"></i>預覽（Dry-Run）</button>
-        <button type="button" id="cpy-run" class="tb-btn tb-btn--primary"><i data-tb-icon="play" data-anim="nudge"></i>執行複製</button>
-      </div>
-      <pre id="cpy-out" class="ac-output" tabindex="0" hidden></pre>
-    </div>
-  </section>
 
-  <!-- ================= 設定檔 ================= -->
-  <section id="page-profiles" class="page">
-    <div class="tb-card">
-      <h2>已儲存的設定檔</h2>
-      <div class="ac-actions">
-        <button type="button" id="pf-refresh" class="tb-btn"><i data-tb-icon="refresh-cw" data-anim="spin"></i>重新整理</button>
-        <button type="button" id="pf-save" class="tb-btn"><i data-tb-icon="save" data-anim="bounce"></i>將目前打包頁條件存成新設定檔…</button>
+      <div class="tb-card tb-stack" id="packPreview">
+        <div class="tb-row"><h2 class="tb-card__title"><i data-tb-icon="eye"></i>預覽</h2><span class="tb-small tb-muted" id="packPvState">改了範圍會自動重算</span><span class="tb-spacer"></span>
+          <button class="tb-btn tb-btn--ghost tb-btn--sm" type="button" id="toggleFiles" aria-expanded="false">檔案清單</button></div>
+        <div class="tb-field__error" id="packPvErr" hidden></div>
+        <div class="tb-metrics ac-metrics">
+          <div class="tb-metric"><span class="tb-metric__label">檔案</span><span class="tb-metric__value" id="mFiles">—</span><span class="tb-metric__sub">會收進 ZIP</span></div>
+          <div class="tb-metric"><span class="tb-metric__label">大小</span><span class="tb-metric__value" id="mSize">—</span><span class="tb-metric__sub">壓縮前</span></div>
+          <div class="tb-metric" id="mMissBox"><span class="tb-metric__label">找不到</span><span class="tb-metric__value" id="mMiss">—</span><span class="tb-metric__sub">項會略過</span></div>
+          <div class="tb-metric"><span class="tb-metric__label">已排除</span><span class="tb-metric__value" id="mEx">—</span><span class="tb-metric__sub">檔（符合排除樣式）</span></div>
+        </div>
+        <div class="ac-warn" id="packWarn" hidden></div>
+        <ul class="tb-filelist ac-files" id="packFiles" hidden></ul>
       </div>
-      <div class="tb-table-wrap" role="region" aria-label="已儲存設定檔" tabindex="0">
-        <table class="tb-table ac-table" id="pf-table">
-          <thead><tr><th>名稱</th><th style="width:16%">更新時間</th><th>來源根目錄</th><th style="width:12%">範圍</th><th style="width:14em"></th></tr></thead>
-          <tbody></tbody>
-        </table>
-      </div>
-    </div>
-  </section>
 
-  <!-- ================= 歷史 ================= -->
-  <section id="page-history" class="page">
-    <div class="tb-card">
-      <h2>工作歷史（最近 100 筆）</h2>
-      <div class="ac-actions">
-        <button type="button" id="his-refresh" class="tb-btn"><i data-tb-icon="refresh-cw" data-anim="spin"></i>重新整理</button>
-        <button type="button" id="his-clear" class="tb-btn tb-btn--danger"><i data-tb-icon="trash-2" data-anim="wiggle"></i>清空</button>
+      <div class="ac-dock">
+        <div class="ac-dock__sum"><i data-tb-icon="package" data-size="16"></i><span id="packSum">—</span></div>
+        <span class="tb-spacer"></span>
+        <button class="tb-btn" type="button" id="saveAs"><i data-tb-icon="save"></i>存成設定檔…</button>
+        <button class="tb-btn tb-btn--primary" type="button" id="packRun" disabled><i data-tb-icon="play"></i>執行打包</button>
       </div>
-      <div class="tb-table-wrap" role="region" aria-label="工作歷史" tabindex="0">
-        <table class="tb-table ac-table" id="his-table">
-          <thead><tr><th style="width:15%">時間</th><th>動作</th><th>明細</th><th style="width:6em">檔數</th><th style="width:8em">大小</th><th>來源 → 目標</th><th style="width:10em"></th></tr></thead>
-          <tbody></tbody>
-        </table>
+    </section>
+
+    <!-- ================= 還原 ================= -->
+    <section class="ac-page ac-page--dock" id="pg-restore" hidden>
+      <div class="tb-page-head"><div><h1 class="tb-page-head__title">還原</h1>
+        <div class="tb-page-head__sub">把打包的 ZIP 解回資料夾。只新增或覆蓋，不刪檔；可以在覆蓋前先備份。</div></div></div>
+
+      <div class="tb-card tb-stack">
+        <div class="ac-step"><span class="ac-step__n">1</span><h2 class="tb-card__title">壓縮包</h2></div>
+        <div class="tb-drop ac-drop" id="zipDrop" tabindex="0" role="button" aria-label="選擇 ZIP 檔">
+          <i data-tb-icon="package" data-size="22"></i>
+          <div class="tb-drop__title">把 ZIP 拖到這裡，或 <span class="tb-btn tb-btn--sm">選擇檔案…</span></div>
+          <div class="tb-drop__hint">只接受本工具打包的 .zip（裡面要有 manifest.json）</div>
+          <div class="tb-drop__err" id="zipDropErr" hidden></div>
+        </div>
+        <div class="tb-recent" id="recentZips" hidden></div>
+        <div class="ac-zip" id="zipInfo" hidden>
+          <div class="ac-zip__head"><i data-tb-icon="package" data-size="18"></i><span class="tb-mono ac-grow" id="zipName"></span><span class="tb-badge" id="zipBadge"></span><button class="tb-btn tb-btn--ghost tb-btn--sm" type="button" id="zipClear">換一個</button></div>
+          <dl class="tb-kv" id="zipKv"></dl>
+        </div>
       </div>
-    </div>
-  </section>
-</main>
 
-<!-- 資料夾挑選改用 ui-kit tb-dirpicker.js 共用元件（DOM 由元件動態產生） -->
+      <div class="tb-card tb-stack">
+        <div class="ac-step"><span class="ac-step__n">2</span><h2 class="tb-card__title">還原到</h2></div>
+        <div class="ac-choices">
+          <label class="tb-choice" id="rtOrigBox"><input type="radio" name="rt" value="orig" checked><span><span class="tb-choice__title">原本位置</span><span class="tb-choice__desc tb-mono" id="rtOrigPath">先選 ZIP</span></span></label>
+          <label class="tb-choice"><input type="radio" name="rt" value="other"><span><span class="tb-choice__title">其他資料夾</span><span class="tb-choice__desc">例如新 clone 的 repo</span></span></label>
+        </div>
+        <div class="tb-input-row" id="rtOther" hidden><input class="tb-input tb-input--mono" id="rtTarget" spellcheck="false" autocomplete="off" aria-label="還原目標資料夾" placeholder="還原到哪個資料夾"><button class="tb-btn tb-btn--icon" type="button" id="rtBrowse" title="選資料夾" aria-label="選還原目標資料夾"><i data-tb-icon="folder-open"></i></button></div>
+        <div class="tb-setting">
+          <div class="tb-setting__text"><div class="tb-setting__title">覆蓋前先備份</div><div class="tb-setting__desc">舊檔複製到目標底下的 <span class="tb-mono">_backup\restore-&lt;時間&gt;</span>。</div></div>
+          <label class="tb-switch"><input type="checkbox" id="rBak" checked aria-label="覆蓋前先備份"></label>
+        </div>
+      </div>
 
-<dialog id="action-dialog" class="tb-dialog ac-dialog" aria-labelledby="action-title">
-  <form method="dialog">
-    <h2 id="action-title" class="tb-dialog__title"></h2>
-    <p id="action-message" class="tb-dialog__body" hidden></p>
-    <label id="action-field" class="ac-dialog-field" hidden>
-      <span id="action-label"></span>
-      <input id="action-input" class="tb-input" type="text">
-    </label>
-    <div class="tb-dialog__actions">
-      <button id="action-cancel" class="tb-btn" type="submit" value="cancel" formnovalidate>取消</button>
-      <button id="action-accept" class="tb-btn tb-btn--primary" type="submit" value="accept">確認</button>
-    </div>
-  </form>
-</dialog>
-<div class="tb-toast-area">
-  <div id="toast" class="tb-toast tb-toast--ok" role="status" hidden></div>
+      <div class="tb-card tb-stack">
+        <div class="tb-row"><h2 class="tb-card__title"><i data-tb-icon="eye"></i>預覽</h2><span class="tb-small tb-muted" id="rPvState">選好 ZIP 和目標就會算</span></div>
+        <div class="tb-field__error" id="rPvErr" hidden></div>
+        <div class="tb-metrics ac-metrics ac-metrics--3">
+          <div class="tb-metric tb-metric--ok"><span class="tb-metric__label">新增</span><span class="tb-metric__value" id="rNew">—</span><span class="tb-metric__sub">檔</span></div>
+          <div class="tb-metric tb-metric--warn"><span class="tb-metric__label">覆蓋</span><span class="tb-metric__value" id="rOver">—</span><span class="tb-metric__sub" id="rOverSub">檔，會先備份</span></div>
+          <div class="tb-metric"><span class="tb-metric__label">不動</span><span class="tb-metric__value">—</span><span class="tb-metric__sub">ZIP 以外的檔案</span></div>
+        </div>
+        <div class="ac-warn" id="rWarn" hidden></div>
+        <details class="ac-details" id="rOverDetails" hidden><summary id="rOverSum"></summary><ul class="tb-filelist ac-files" id="rOverList"></ul></details>
+      </div>
+
+      <div class="ac-dock">
+        <div class="ac-dock__sum"><i data-tb-icon="folder-open" data-size="16"></i><span id="rSum">—</span></div>
+        <span class="tb-spacer"></span>
+        <button class="tb-btn tb-btn--primary" type="button" id="restoreRun" disabled><i data-tb-icon="play"></i>執行還原</button>
+      </div>
+    </section>
+
+    <!-- ================= 部署複製 ================= -->
+    <section class="ac-page ac-page--dock" id="pg-copy" hidden>
+      <div class="tb-page-head"><div><h1 class="tb-page-head__title">部署複製</h1>
+        <div class="tb-page-head__sub">不經過 ZIP，直接把設定複製到另一個資料夾。只新增或覆蓋，不刪目標的其他檔案。</div></div></div>
+
+      <div class="ac-flow">
+        <div class="tb-card tb-stack">
+          <div class="ac-step"><span class="ac-step__n">A</span><h2 class="tb-card__title">來源</h2></div>
+          <div class="tb-input-row"><input class="tb-input tb-input--mono" id="cpSrc" spellcheck="false" autocomplete="off" aria-label="來源資料夾"><button class="tb-btn tb-btn--icon" type="button" id="cpSrcBrowse" title="選資料夾" aria-label="選來源資料夾"><i data-tb-icon="folder-open"></i></button></div>
+          <div class="ac-note" id="cpSrcNote" hidden></div>
+        </div>
+        <div class="ac-arrow" aria-hidden="true"><i data-tb-icon="chevron-right" data-size="22"></i></div>
+        <div class="tb-card tb-stack">
+          <div class="ac-step"><span class="ac-step__n">B</span><h2 class="tb-card__title">目標</h2></div>
+          <div class="tb-input-row"><input class="tb-input tb-input--mono" id="cpTgt" spellcheck="false" autocomplete="off" aria-label="目標資料夾" placeholder="例如新 clone 的 repo"><button class="tb-btn tb-btn--icon" type="button" id="cpTgtBrowse" title="選資料夾" aria-label="選目標資料夾"><i data-tb-icon="folder-open"></i></button></div>
+          <div class="ac-note" id="cpTgtNote" hidden></div>
+        </div>
+      </div>
+
+      <div class="tb-card tb-stack">
+        <div class="tb-row"><h2 class="tb-card__title"><i data-tb-icon="list-checks"></i>複製哪些</h2><span class="tb-small tb-muted">跟「打包」用同一份範圍</span><span class="tb-spacer"></span>
+          <button class="tb-btn tb-btn--ghost tb-btn--sm" type="button" data-go="pg-pack"><i data-tb-icon="pencil"></i>改範圍</button></div>
+        <div class="tb-chips tb-chips--static" id="copyChips"></div>
+        <div class="tb-setting">
+          <div class="tb-setting__text"><div class="tb-setting__title">覆蓋前先備份</div><div class="tb-setting__desc">舊檔複製到目標底下的 <span class="tb-mono">_backup\deploy-&lt;時間&gt;</span>。</div></div>
+          <label class="tb-switch"><input type="checkbox" id="cBak" checked aria-label="覆蓋前先備份"></label>
+        </div>
+      </div>
+
+      <div class="tb-card tb-stack">
+        <div class="tb-row"><h2 class="tb-card__title"><i data-tb-icon="eye"></i>預覽</h2><span class="tb-small tb-muted" id="cPvState">填好來源和目標就會算</span></div>
+        <div class="tb-field__error" id="cPvErr" hidden></div>
+        <div class="tb-metrics ac-metrics ac-metrics--3">
+          <div class="tb-metric tb-metric--ok"><span class="tb-metric__label">新增</span><span class="tb-metric__value" id="cNew">—</span><span class="tb-metric__sub">檔</span></div>
+          <div class="tb-metric tb-metric--warn"><span class="tb-metric__label">覆蓋</span><span class="tb-metric__value" id="cOver">—</span><span class="tb-metric__sub" id="cOverSub">檔，會先備份</span></div>
+          <div class="tb-metric" id="cMissBox"><span class="tb-metric__label">找不到</span><span class="tb-metric__value" id="cMiss">—</span><span class="tb-metric__sub" id="cMissSub">項</span></div>
+        </div>
+        <details class="ac-details" id="cOverDetails" hidden><summary id="cOverSum"></summary><ul class="tb-filelist ac-files" id="cOverList"></ul></details>
+      </div>
+
+      <div class="ac-dock">
+        <div class="ac-dock__sum"><i data-tb-icon="copy" data-size="16"></i><span id="cSum">—</span></div>
+        <span class="tb-spacer"></span>
+        <button class="tb-btn tb-btn--primary" type="button" id="copyRun" disabled><i data-tb-icon="play"></i>執行複製</button>
+      </div>
+    </section>
+
+    <!-- ================= 紀錄 ================= -->
+    <section class="ac-page" id="pg-log" hidden>
+      <div class="tb-page-head"><div><h1 class="tb-page-head__title">紀錄</h1>
+        <div class="tb-page-head__sub">最近 100 次的打包、還原和複製，網頁和命令列都會記。</div></div>
+        <span class="tb-spacer"></span><button class="tb-btn tb-btn--ghost tb-btn--icon" type="button" id="logMenu" title="更多" aria-label="紀錄選單"><i data-tb-icon="ellipsis"></i></button></div>
+      <div class="tb-filterbar">
+        <div class="tb-chips" id="logChips" role="group" aria-label="篩選"></div>
+        <span class="tb-filterbar__count" id="logCount"></span>
+      </div>
+      <div class="tb-card"><ol class="tb-timeline" id="timeline"></ol><div class="ac-empty" id="logEmpty" hidden>還沒有紀錄。打包、還原或複製之後會出現在這裡。</div></div>
+    </section>
+  </main>
 </div>
 <script src="/tb-icons.js"></script>
+<script src="/tb-kit.js"></script>
 <script src="/tb-dirpicker.js"></script>
 <script src="/app.js"></script>
-<script src="tb-standalone-update.js" defer></script>
+<script src="/tb-standalone-update.js" defer></script>
 </body>
 </html>

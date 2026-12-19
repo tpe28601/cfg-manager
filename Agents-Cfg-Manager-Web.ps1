@@ -91,7 +91,7 @@ function Read-OcfBody {
     $sr = New-Object System.IO.StreamReader($Ctx.Request.InputStream, [System.Text.Encoding]::UTF8)
     $text = $sr.ReadToEnd(); $sr.Dispose()
     if (-not $text.Trim()) { return [pscustomobject]@{} }
-    ConvertFrom-Json $text
+    try { ConvertFrom-Json $text } catch { Throw-OcfUser '請求內容不是正確的 JSON' 'BAD_JSON' }
 }
 
 function Get-OcfUiFile {
@@ -117,11 +117,53 @@ function Get-OcfMime {
 # ---------- API ----------
 
 # Resolve-OcfItems 的統計物件屬性是大寫開頭，統一轉小寫給前端
+# 注意：函式回傳單一元素的陣列會被攤平，呼叫端一律再用 @() 包起來
 function ConvertTo-OcfStatsLower {
     param($Stats)
     @(@($Stats) | ForEach-Object {
-        [pscustomobject]@{ path=$_.Path; found=$_.Found; count=$_.Count; bytes=$_.Bytes; error=$_.Error }
+        [pscustomobject]@{ path=$_.Path; found=$_.Found; count=$_.Count; bytes=$_.Bytes; error=$_.Error; excluded=[int]$_.Excluded }
     })
+}
+function Get-OcfExcludedSum { param($Stats) [int](@($Stats) | ForEach-Object { [int]$_.Excluded } | Measure-Object -Sum).Sum }
+function ConvertTo-OcfSample { param($Files) @(@($Files) | Select-Object -First 300 | ForEach-Object { [pscustomobject]@{ rel=$_.Rel; length=$_.Length } }) }
+
+# 正式執行：例外也寫進紀錄（同名 ZIP 的確認流程除外），再往外丟給錯誤處理
+function Invoke-OcfLogged {
+    param([string]$Action, [string]$Detail, [string]$Source, [string]$Target, [string]$Profile, $Params, [scriptblock]$Body)
+    try { & $Body }
+    catch {
+        $ex = $_.Exception
+        if (-not ($ex.Data -and $ex.Data['ocfCode'] -eq 'ZIP_EXISTS')) {
+            Add-OcfHistory -Action $Action -Detail $Detail -Status 'fail' -Source $Source -Target $Target -Profile $Profile -ErrorText (Format-OcfError $_) -Params $Params | Out-Null
+        }
+        throw
+    }
+}
+
+# 最近打包且檔案還在的 ZIP（還原頁「最近打包」）
+function Get-OcfRecentZips {
+    $seen = @{}
+    @(Get-OcfHistory -Limit 100 | Where-Object { $_.action -eq 'pack' -and $_.status -ne 'fail' -and $_.target } | ForEach-Object {
+        $t = [string]$_.target
+        if (-not $seen.ContainsKey($t.ToLowerInvariant()) -and (Test-Path -LiteralPath $t -PathType Leaf)) { $seen[$t.ToLowerInvariant()] = $true; $t }
+    } | Select-Object -First 5)
+}
+
+# 拖放 ZIP 時瀏覽器只給檔名：到打包資料夾、上次的輸出資料夾和紀錄裡找同名檔
+function Find-OcfZipByName {
+    param([string]$Name)
+    if (-not $Name -or $Name -match '[\\/:*?"<>|]' -or -not $Name.ToLowerInvariant().EndsWith('.zip')) { return $null }
+    $dirs = New-Object System.Collections.Generic.List[string]
+    $dirs.Add((Get-OcfPacksDir))
+    $last = Get-OcfLastProfile
+    if ($last -and $last.zipDir) { $dirs.Add([string]$last.zipDir) }
+    foreach ($z in @(Get-OcfHistory -Limit 100 | Where-Object { $_.action -eq 'pack' -and $_.target })) { $dirs.Add((Split-Path -Parent ([string]$z.target))) }
+    foreach ($d in ($dirs | Select-Object -Unique)) {
+        if (-not $d) { continue }
+        $c = Join-Path $d $Name
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return (Get-Item -LiteralPath $c).FullName }
+    }
+    $null
 }
 
 function Get-OcfBrowse {
@@ -133,7 +175,7 @@ function Get-OcfBrowse {
     if ($Scan) {
         $found = New-Object 'System.Collections.Generic.List[object]'
         $stack = New-Object 'System.Collections.Generic.Stack[tuple[string,int]]'
-        $rootP = try { (Get-Item -LiteralPath $Path).FullName } catch { throw "無效路徑: $Path" }
+        $rootP = try { (Get-Item -LiteralPath $Path).FullName } catch { Throw-OcfUser "路徑不存在：$Path" 'PATH_NOT_FOUND' 404 }
         $stack.Push([tuple[string,int]]::new($rootP, 0))
         while ($stack.Count -gt 0 -and $found.Count -lt $Limit) {
             $cur = $stack.Pop()
@@ -155,9 +197,9 @@ function Get-OcfBrowse {
         return [pscustomobject]@{ current = ''; parent = $null; items = $drives; truncated = $false }
     }
     $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
-    if (-not $item) { throw "路徑不存在: $Path" }
+    if (-not $item) { Throw-OcfUser "路徑不存在：$Path" 'PATH_NOT_FOUND' 404 }
     $dir = if ($item.PSIsContainer) { $item } else { $item.Parent }
-    if (-not $dir) { throw "已在根層: $Path" }
+    if (-not $dir) { Throw-OcfUser "已經在最上層：$Path" 'AT_ROOT' }
     $items = @()
     $trunc = $false
     $kids = @(Get-ChildItem -LiteralPath $dir.FullName -Directory -Force -ErrorAction SilentlyContinue |
@@ -247,8 +289,6 @@ function Invoke-OcfRoute {
         }
         'GET /api/state' {
             $last = Get-OcfLastProfile
-            if ($last -and $last.sourceRoot -and -not (Test-Path -LiteralPath $last.sourceRoot)) { $last.sourceRoot = '' }
-            if ($last -and $last.targetRoot -and -not (Test-Path -LiteralPath $last.targetRoot)) { $last.targetRoot = '' }
             Send-OcfJson $Ctx 200 ([ordered]@{
                 ok = $true
                 port = $script:BoundPort
@@ -258,9 +298,11 @@ function Invoke-OcfRoute {
                     shareRoot        = (Get-OcfShareRoot)
                     suggestedSource  = (Get-OcfSuggestedSourceRoot)
                     zipDir           = (Get-OcfPacksDir)
+                    namePattern      = 'agents-cfg_<ts>_<label>.zip'
                 }
                 last = $last
                 profileNames = @(Get-OcfProfiles | ForEach-Object { $_.Name })
+                recentZips = @(Get-OcfRecentZips)
             })
             return
         }
@@ -273,7 +315,7 @@ function Invoke-OcfRoute {
             return
         }
         'GET /api/browse' {
-            $q = [System.Uri]::UnescapeDataString($Ctx.Request.QueryString['path'])
+            $q = [string]$Ctx.Request.QueryString['path']
             Send-OcfJson $Ctx 200 (Get-OcfBrowse -Path $q)
             return
         }
@@ -293,7 +335,7 @@ function Invoke-OcfRoute {
         }
         'GET /api/profiles' {
             Send-OcfJson $Ctx 200 ([pscustomobject]@{
-                profiles = @(Get-OcfProfiles | ForEach-Object { [pscustomobject]@{ name=$_.Name; updated=$_.Updated; data=$_.Data } })
+                profiles = @(Get-OcfProfiles | ForEach-Object { [pscustomobject]@{ name=$_.Name; updated=$_.Updated; data=$_.Data; broken=$_.Broken } })
             })
             return
         }
@@ -302,10 +344,12 @@ function Invoke-OcfRoute {
             return
         }
         'GET /api/zip' {
-            $zp = [System.Uri]::UnescapeDataString($Ctx.Request.QueryString['path'])
+            $zp = [string]$Ctx.Request.QueryString['path']
             $info = Read-OcfZip -Zip $zp
+            $srcRoot = if ($info.Manifest) { [string]$info.Manifest.sourceRoot } else { '' }
             Send-OcfJson $Ctx 200 ([ordered]@{
-                zip=$info.Zip; manifest=$info.Manifest; count=$info.Count; bytes=$info.Bytes
+                zip=(Get-Item -LiteralPath $zp).FullName; manifest=$info.Manifest; isOcf=[bool]$info.Manifest; count=$info.Count; bytes=$info.Bytes
+                sourceRoot=$srcRoot; sourceExists=([bool]$srcRoot -and (Test-Path -LiteralPath $srcRoot -PathType Container))
                 files=@($info.Files | Select-Object -First 300 | ForEach-Object { [pscustomobject]@{ rel=$_.Rel; length=$_.Length } })
                 truncated=($info.Count -gt 300)
             })
@@ -313,78 +357,110 @@ function Invoke-OcfRoute {
         }
         'POST /api/items/scan' {
             $b = Read-OcfBody $Ctx
-            $r = Resolve-OcfItems -SourceRoot $b.sourceRoot -Items @($b.items)
+            $r = Resolve-OcfItems -SourceRoot ([string]$b.sourceRoot) -Items @($b.items)
             Send-OcfJson $Ctx 200 ([ordered]@{
-                items = (ConvertTo-OcfStatsLower $r.Items)
+                items = @(ConvertTo-OcfStatsLower $r.Items)
                 count = $r.Count
                 bytes = $r.TotalBytes
-                sample = @($r.Files | ForEach-Object { [pscustomobject]@{ rel=$_.Rel; length=$_.Length } } | Select-Object -First 300)
+                excluded = (Get-OcfExcludedSum $r.Items)
+                sample = @(ConvertTo-OcfSample $r.Files)
                 truncated = ($r.Count -gt 300)
             })
             return
         }
         'POST /api/pack' {
             $b = Read-OcfBody $Ctx
-            $zipPath = Get-OcfComposeZipPath -ZipDir $b.zipDir -NamePattern $b.namePattern -Label $b.label -OutZip $b.zipOut
+            $label = if ($b.label) { [string]$b.label } else { 'project' }
+            $zipPath = Get-OcfComposeZipPath -ZipDir ([string]$b.zipDir) -NamePattern ([string]$b.namePattern) -Label $label -OutZip ([string]$b.zipOut)
             if ($b.dryRun) {
-                $pv = Pack-Ocf -SourceRoot $b.sourceRoot -OutZip $zipPath -Items @($b.items) -Label $b.label -IncludeAuth:([bool]$b.includeAuth) -DryRun
+                $pv = Pack-Ocf -SourceRoot ([string]$b.sourceRoot) -OutZip $zipPath -Items @($b.items) -Label $label -IncludeAuth:([bool]$b.includeAuth) -DryRun
                 Send-OcfJson $Ctx 200 ([ordered]@{
-                    dryRun=$true; zipOut=$pv.ZipOut; items=(ConvertTo-OcfStatsLower $pv.Items); count=$pv.Count; bytes=$pv.TotalBytes
+                    dryRun=$true; zipOut=$pv.ZipOut; zipExists=$pv.ZipExists; authMissing=$pv.AuthMissing
+                    items=@(ConvertTo-OcfStatsLower $pv.Items); count=$pv.Count; bytes=$pv.TotalBytes
+                    excluded=(Get-OcfExcludedSum $pv.Items); sample=@(ConvertTo-OcfSample $pv.Files); truncated=($pv.Count -gt 300)
                 })
                 return
             }
-            $res = Pack-Ocf -SourceRoot $b.sourceRoot -OutZip $zipPath -Items @($b.items) -Label $b.label -IncludeAuth:([bool]$b.includeAuth)
-            Save-OcfLastProfile ([ordered]@{ sourceRoot=$b.sourceRoot; label=$b.label; items=@($b.items); includeAuth=[bool]$b.includeAuth; zipDir=$b.zipDir; targetRoot=$b.targetRoot; updated=(Get-Date -Format 's') })
-            Add-OcfHistory -Action 'pack' -Detail $b.label -Count $res.Count -Bytes $res.ZipBytes -Source $b.sourceRoot -Target $res.Zip -Cli "Agents-Cfg-Manager.ps1 -Mode pack -SourceRoot '$($b.sourceRoot)' -OutZip '$($res.Zip)'" | Out-Null
-            Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$false; zip=$res.Zip; count=$res.Count; zipBytes=$res.ZipBytes; sourceBytes=$res.SourceBytes; skipped=$res.Skipped })
+            $profile = [string]$b.profile
+            $params = [ordered]@{ sourceRoot=[string]$b.sourceRoot; items=@($b.items); includeAuth=[bool]$b.includeAuth; zipDir=[string]$b.zipDir; namePattern=[string]$b.namePattern; label=$label }
+            Invoke-OcfLogged -Action 'pack' -Detail $label -Source ([string]$b.sourceRoot) -Target $zipPath -Profile $profile -Params $params -Body {
+                $res = Pack-Ocf -SourceRoot ([string]$b.sourceRoot) -OutZip $zipPath -Items @($b.items) -Label $label -IncludeAuth:([bool]$b.includeAuth) -Overwrite:([bool]$b.overwrite)
+                $cli = Get-OcfCliCommand -Mode pack -Profile $profile -SourceRoot ([string]$b.sourceRoot) -ZipDir (Split-Path -Parent $res.Zip) -NamePattern ([string]$b.namePattern) -Label $label -Items @($b.items) -IncludeAuth:([bool]$b.includeAuth)
+                $status = Get-OcfResultStatus -Written $res.Count -Failures $res.Failures
+                $h = Add-OcfHistory -Action 'pack' -Detail $label -Status $status -Profile $profile -Count $res.Count -Bytes $res.ZipBytes -Source ([string]$b.sourceRoot) -Target $res.Zip -Cli $cli.Cli -CliHint $cli.Hint -Failures @($res.Failures) -Params $params
+                Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$false; status=$status; zip=$res.Zip; count=$res.Count; zipBytes=$res.ZipBytes; sourceBytes=$res.SourceBytes; skipped=$res.Skipped; failures=@($res.Failures); authMissing=$res.AuthMissing; historyId=$h.id })
+            }
             return
         }
         'POST /api/unpack' {
             $b = Read-OcfBody $Ctx
             if ($b.dryRun) {
-                $pv = Expand-Ocf -Zip $b.zip -TargetRoot $b.targetRoot -DryRun
-                Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$true; targetRoot=$pv.TargetRoot; count=$pv.Count; new=$pv.New; overwrite=$pv.Overwrite; overwriteList=@($pv.OverwriteList) })
+                $pv = Expand-Ocf -Zip ([string]$b.zip) -TargetRoot ([string]$b.targetRoot) -DryRun
+                Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$true; targetRoot=$pv.TargetRoot; willCreate=$pv.WillCreate; count=$pv.Count; new=$pv.New; overwrite=$pv.Overwrite; bytes=$pv.Bytes; unsafeSkipped=$pv.UnsafeSkipped; overwriteList=@($pv.OverwriteList) })
                 return
             }
-            $res = Expand-Ocf -Zip $b.zip -TargetRoot $b.targetRoot -NoBackup:([bool]$b.noBackup)
-            Add-OcfHistory -Action 'unpack' -Detail (Split-Path -Leaf $b.zip) -Count $res.Count -Source $b.zip -Target $res.TargetRoot -Cli "Agents-Cfg-Manager.ps1 -Mode unpack -Zip '$($b.zip)' -TargetRoot '$($res.TargetRoot)'" | Out-Null
-            Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$false; targetRoot=$res.TargetRoot; count=$res.Count; new=$res.New; overwrite=$res.Overwrite; backedUp=$res.BackedUp; backupRoot=$res.BackupRoot; failures=@($res.Failures) })
+            $zipLeaf = Split-Path -Leaf ([string]$b.zip)
+            $params = [ordered]@{ zip=[string]$b.zip; targetRoot=[string]$b.targetRoot; noBackup=[bool]$b.noBackup }
+            Invoke-OcfLogged -Action 'unpack' -Detail $zipLeaf -Source ([string]$b.zip) -Target ([string]$b.targetRoot) -Params $params -Body {
+                $res = Expand-Ocf -Zip ([string]$b.zip) -TargetRoot ([string]$b.targetRoot) -NoBackup:([bool]$b.noBackup)
+                $cli = Get-OcfCliCommand -Mode unpack -Zip ([string]$b.zip) -TargetRoot $res.TargetRoot -NoBackup:([bool]$b.noBackup)
+                $status = Get-OcfResultStatus -Written $res.Count -Failures $res.Failures
+                $h = Add-OcfHistory -Action 'unpack' -Detail $zipLeaf -Status $status -Count $res.Count -Bytes $res.Bytes -Source ([string]$b.zip) -Target $res.TargetRoot -Cli $cli.Cli -Failures @($res.Failures) -Params $params
+                Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$false; status=$status; targetRoot=$res.TargetRoot; count=$res.Count; bytes=$res.Bytes; new=$res.New; overwrite=$res.Overwrite; backedUp=$res.BackedUp; backupRoot=$res.BackupRoot; failures=@($res.Failures); historyId=$h.id })
+            }
             return
         }
         'POST /api/copy' {
             $b = Read-OcfBody $Ctx
             if ($b.dryRun) {
-                $pv = Copy-Ocf -SourceRoot $b.sourceRoot -TargetRoot $b.targetRoot -Items @($b.items) -DryRun
-                Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$true; targetRoot=$pv.TargetRoot; items=(ConvertTo-OcfStatsLower $pv.Items); count=$pv.Count; new=$pv.New; overwrite=$pv.Overwrite; overwriteList=@($pv.OverwriteList) })
+                $pv = Copy-Ocf -SourceRoot ([string]$b.sourceRoot) -TargetRoot ([string]$b.targetRoot) -Items @($b.items) -DryRun
+                Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$true; targetRoot=$pv.TargetRoot; willCreate=$pv.WillCreate; items=@(ConvertTo-OcfStatsLower $pv.Items); count=$pv.Count; new=$pv.New; overwrite=$pv.Overwrite; bytes=$pv.Bytes; overwriteList=@($pv.OverwriteList) })
                 return
             }
-            $res = Copy-Ocf -SourceRoot $b.sourceRoot -TargetRoot $b.targetRoot -Items @($b.items) -NoBackup:([bool]$b.noBackup)
-            Add-OcfHistory -Action 'copy' -Count $res.Count -Source $b.sourceRoot -Target $res.TargetRoot -Cli "Agents-Cfg-Manager.ps1 -Mode copy -SourceRoot '$($b.sourceRoot)' -TargetRoot '$($res.TargetRoot)'" | Out-Null
-            Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$false; targetRoot=$res.TargetRoot; count=$res.Count; new=$res.New; overwrite=$res.Overwrite; backedUp=$res.BackedUp; backupRoot=$res.BackupRoot; failures=@($res.Failures) })
+            $profile = [string]$b.profile
+            $params = [ordered]@{ sourceRoot=[string]$b.sourceRoot; targetRoot=[string]$b.targetRoot; items=@($b.items); noBackup=[bool]$b.noBackup }
+            Invoke-OcfLogged -Action 'copy' -Detail '' -Source ([string]$b.sourceRoot) -Target ([string]$b.targetRoot) -Profile $profile -Params $params -Body {
+                $res = Copy-Ocf -SourceRoot ([string]$b.sourceRoot) -TargetRoot ([string]$b.targetRoot) -Items @($b.items) -NoBackup:([bool]$b.noBackup)
+                $cli = Get-OcfCliCommand -Mode copy -Profile $profile -SourceRoot $res.SourceRoot -TargetRoot $res.TargetRoot -Items @($b.items) -NoBackup:([bool]$b.noBackup)
+                $status = Get-OcfResultStatus -Written $res.Count -Failures $res.Failures
+                $h = Add-OcfHistory -Action 'copy' -Status $status -Profile $profile -Count $res.Count -Bytes $res.Bytes -Source $res.SourceRoot -Target $res.TargetRoot -Cli $cli.Cli -CliHint $cli.Hint -Failures @($res.Failures) -Params $params
+                Send-OcfJson $Ctx 200 ([ordered]@{ dryRun=$false; status=$status; targetRoot=$res.TargetRoot; count=$res.Count; bytes=$res.Bytes; new=$res.New; overwrite=$res.Overwrite; backedUp=$res.BackedUp; backupRoot=$res.BackupRoot; failures=@($res.Failures); historyId=$h.id })
+            }
+            return
+        }
+        'POST /api/zip/find' {
+            $b = Read-OcfBody $Ctx
+            Send-OcfJson $Ctx 200 ([pscustomobject]@{ ok=$true; path=(Find-OcfZipByName ([string]$b.name)) })
             return
         }
         'POST /api/profiles/save' {
             $b = Read-OcfBody $Ctx
-            $r = Save-OcfProfile -Name $b.name -Data $b.data
+            $r = Save-OcfProfile -Name ([string]$b.name) -Data $b.data -NoOverwrite:(-not [bool]$b.overwrite)
             Send-OcfJson $Ctx 200 ([pscustomobject]@{ ok=$true; name=$r.Name; path=$r.Path })
             return
         }
         'POST /api/profiles/load' {
             $b = Read-OcfBody $Ctx
-            $d = Get-OcfProfile -Name $b.name
-            if (-not $d) { Send-OcfError $Ctx 404 "找不到設定檔: $($b.name)" 'PROFILE_NOT_FOUND'; return }
-            Save-OcfLastProfile ([ordered]@{ sourceRoot=$d.sourceRoot; label=$d.label; items=@($d.items); includeAuth=[bool]$d.includeAuth; zipDir=$d.zipDir; targetRoot=$d.targetRoot; updated=(Get-Date -Format 's') })
+            $d = Get-OcfProfile -Name ([string]$b.name)
+            if (-not $d) { Send-OcfError $Ctx 404 "找不到設定檔「$($b.name)」" 'PROFILE_NOT_FOUND'; return }
             Send-OcfJson $Ctx 200 ([pscustomobject]@{ ok=$true; data=$d })
+            return
+        }
+        'POST /api/profiles/rename' {
+            $b = Read-OcfBody $Ctx
+            $r = Rename-OcfProfile -Name ([string]$b.name) -NewName ([string]$b.newName)
+            Send-OcfJson $Ctx 200 ([pscustomobject]@{ ok=$true; name=$r.Name })
             return
         }
         'POST /api/profiles/delete' {
             $b = Read-OcfBody $Ctx
-            Remove-OcfProfile -Name $b.name
+            Remove-OcfProfile -Name ([string]$b.name)
             Send-OcfJson $Ctx 200 ([pscustomobject]@{ ok=$true })
             return
         }
         'POST /api/profiles/last' {
             $b = Read-OcfBody $Ctx
+            if ($null -eq $b.data) { Throw-OcfUser '缺少 data' 'BAD_ARGS' }
             Save-OcfLastProfile -Data $b.data
             Send-OcfJson $Ctx 200 ([pscustomobject]@{ ok=$true })
             return
@@ -480,7 +556,13 @@ try {
         try {
             Invoke-OcfRoute -Ctx $ctx
         } catch {
-            try { Send-OcfError $ctx 400 "$($_.Exception.Message)" 'BAD_REQUEST' } catch {}
+            # 使用者造成的錯誤（Throw-OcfUser）回 4xx＋中文訊息；其他是程式問題，回 500
+            $ex = $_.Exception
+            while ($ex -is [System.Management.Automation.MethodInvocationException] -and $ex.InnerException) { $ex = $ex.InnerException }
+            try {
+                if ($ex.Data -and $ex.Data['ocfStatus']) { Send-OcfError $ctx ([int]$ex.Data['ocfStatus']) $ex.Message ([string]$ex.Data['ocfCode']) }
+                else { Send-OcfError $ctx 500 ('處理時發生錯誤：' + (Format-OcfError $_)) 'INTERNAL' }
+            } catch {}
         }
     }
 } finally {
