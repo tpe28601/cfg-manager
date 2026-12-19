@@ -1,68 +1,55 @@
 # Agents Cfg Manager
 
-AI agent 設定檔打包／部署工具：把 `opencode.json`、`AGENTS.md`、`Ai-Data\`、`.opencode\`（skills/agents/commands）等
-打包成 zip、從 zip 還原，或直接把一套設定部署到另一個專案（新規畫 repo）。
-CLI 與 Web 共用同一套核心邏輯（`CfgCore.ps1`）。
+打包、還原和部署 AI agent 的設定檔，例如 `opencode.json`、`AGENTS.md`、`Ai-Data\` 和 `.opencode\`。
 
-## 啟動
+[文件](https://tpe28601.github.io/Dev-Toolbox/cfg-manager) · [下載最新版](https://github.com/tpe28601/cfg-manager/releases/latest) · [CHANGELOG](CHANGELOG.md)
 
-| 方式 | 檔案 | 說明 |
-|---|---|---|
-| CLI 選單 | `Run-Agents-Cfg-Manager.bat` | 雙擊啟動，選單操作 |
-| Web 控制台 | `Run-Agents-Cfg-Manager-Web.bat` | 雙擊啟動本機服務（預設 http://127.0.0.1:8712）並自動開瀏覽器；Ctrl+C 停止 |
+![Agents Cfg Manager 主畫面](https://tpe28601.github.io/Dev-Toolbox/shots/cfg-manager/pack-1.png)
 
-無外部相依，Windows 內建 PowerShell 5.1 即可（7.x 亦可）。僅綁定 127.0.0.1。
+## 功能
 
-## 範圍模型（項目式）
+- **打包**：把選定的設定檔壓成一個 ZIP，附檔案清單。
+- **解壓還原**：還原到原位置或另一個專案。
+- **部署複製**：直接把設定複製到另一個資料夾。
+- **設定檔**：把常用的來源和範圍存起來，網頁和 CLI 共用。
 
-每一筆項目＝相對來源根的檔案或資料夾（資料夾遞迴，支援 `*` `?` 萬用字元），可逐項啟用／停用／加排除樣式。
+所有動作都可以先預覽，只新增或覆蓋，不會刪除檔案；覆蓋前會備份。`auth.json` 預設不收錄。
 
-預設範圍（專案）：`opencode.json`、`opencode.jsonc`、`AGENTS.md`、`Ai-Data\`、`.opencode\`。
-內建 preset：專案／全域（`~\.config\opencode`）／全部（全域項目以 `~\.config\opencode` 為 base，預設停用，可自行啟用）。
-`node_modules`、`opencode.db*` 一律強制排除。
+## 需求
 
-## 設定檔（Profile）
+- Windows 10 或 11。
+- Windows PowerShell 5.1 或 7.x，不需要其他套件。
 
-一套「來源根＋項目清單＋auth＋輸出／目標目錄」可存成 `profiles\<名稱>.json`，CLI 與 Web 共用。
-`profiles\_last.json` 自動記住上次條件。
+## 安裝與更新
 
-```powershell
-# 建立：只包特定項目（支援萬用字元）
-.\Agents-Cfg-Manager.ps1 -Mode profile -Action save -Name PlatformA標準包 -SourceRoot C:\src\sample -Item AGENTS.md,opencode.json,'.opencode\skills'
+- **透過 [Dev-Toolbox Hub](https://github.com/tpe28601/Dev-Toolbox)**：在「管理工具」安裝，更新也由 Hub 管理。
+- **單獨使用**：到 [Releases](https://github.com/tpe28601/cfg-manager/releases/latest) 下載 ZIP，解壓後執行 `Run-Agents-Cfg-Manager-Web.bat`。有新版時頁首會出現下載圖示。
 
-# 用設定檔打包
-.\Agents-Cfg-Manager.ps1 -Mode pack -Profile PlatformA標準包 -Yes
+## 快速開始
 
-# 管理
-.\Agents-Cfg-Manager.ps1 -Mode profile -Action list
-.\Agents-Cfg-Manager.ps1 -Mode profile -Action show   -Name PlatformA標準包
-.\Agents-Cfg-Manager.ps1 -Mode profile -Action delete -Name PlatformA標準包
-```
+1. 執行 `Run-Agents-Cfg-Manager-Web.bat`，瀏覽器會開啟網頁（預設 port 8712）。
+2. 在「打包」填來源根目錄，勾選要收的項目。
+3. 按「預覽（Dry-Run）」確認清單，再按「執行打包」。
 
-## CLI Auto 模式（供腳本呼叫，exit 0/1）
+命令列選單用 `Run-Agents-Cfg-Manager.bat`，腳本可以直接呼叫：
 
 ```powershell
-# 打包（-DryRun 只預覽）
-.\Agents-Cfg-Manager.ps1 -Mode pack   -SourceRoot C:\src\sample -OutZip E:\cfg.zip [-IncludeAuth] [-DryRun] -Yes
-# 看 zip 內容
-.\Agents-Cfg-Manager.ps1 -Mode list   -Zip E:\cfg.zip
-# 解壓（覆蓋前自動備份到 <目標>\_backup\restore-<時間戳>\）
-.\Agents-Cfg-Manager.ps1 -Mode unpack -Zip E:\cfg.zip -TargetRoot D:\新專案 [-NoBackup] [-DryRun] -Yes
-# 部署複製（目錄→目錄，只新增/覆蓋，不刪除）
-.\Agents-Cfg-Manager.ps1 -Mode copy   -SourceRoot C:\src\sample -TargetRoot D:\新專案 [-Item AGENTS.md,.opencode] [-DryRun] -Yes
+.\Agents-Cfg-Manager.ps1 -Mode pack -SourceRoot C:\src\sample -OutZip C:\out\cfg.zip -DryRun
 ```
 
-## 安全規則
+## 文件
 
-- 只 merge 不刪除；覆蓋前舊檔搬到目標旁 `_backup\<動作>-<時間戳>\`（`-NoBackup`／Web 勾選可關）
-- 所有動作先顯示預覽（新增／覆蓋清單），CLI 選單與 Web 都有 Dry-Run
-- 來源在目標內部（或反之）→ 直接拒絕，防止遞迴複製
-- zip 內嵌 `manifest.json`（產生時間、來源、檔案清單），非本工具的 zip 拒絕解壓；zip 內路徑含 `..` 一律跳過
-- `auth.json`（`~\.local\share\opencode\`）預設不收，需明確勾選／`-IncludeAuth`，收錄時放在 zip 的 `.share\` 下
+- [常用操作](https://tpe28601.github.io/Dev-Toolbox/cfg-manager#常用操作)、[安全規則](https://tpe28601.github.io/Dev-Toolbox/cfg-manager#安全規則)
+- [CLI](https://tpe28601.github.io/Dev-Toolbox/cfg-manager#cli)、[疑難排解](https://tpe28601.github.io/Dev-Toolbox/cfg-manager#疑難排解)
 
-## 其他
+## 資料存放位置
 
-- 工作歷史：`job-history.jsonl`（最近 100 筆；Web「歷史」頁可複製 CLI 指令／刪除／清空）
-- 預設輸出資料夾：`packs\`
-- Ai-Data 全收約 500+ MB（含文件與索引）；只想包部分請用自訂項目（例 `Ai-Data\kb\*`）或加排除樣式
-- Web 停止：控制台 Ctrl+C，或 `Invoke-RestMethod -Method Post http://127.0.0.1:8712/api/shutdown`
+`%LOCALAPPDATA%\DevToolbox\agents-cfg-manager\`，包含設定檔、歷史和預設的輸出資料夾。可以用環境變數 `DEVTOOLBOX_DATA` 或 `-DataDir` 換位置。
+
+## 開發與測試
+
+目前沒有自動測試。修改後請用 `-DryRun` 對照預覽結果，再用假資料夾實際跑一次打包、還原和複製。
+
+## 授權
+
+[MIT](LICENSE)。介面圖示來自 [Lucide](https://lucide.dev)（ISC 授權）。
