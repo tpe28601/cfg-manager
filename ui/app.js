@@ -563,7 +563,7 @@
     $('#rOverSub').textContent = S.restore.backup ? '檔，會先備份' : '檔，直接覆蓋（不備份）';
     var warns = [];
     if (r && r.willCreate) warns.push('目標資料夾還不存在，執行時會建立。');
-    if (r && r.unsafeSkipped) warns.push('ZIP 裡有 ' + r.unsafeSkipped + ' 個檔案的路徑不安全（含「..」），會略過。');
+    if (r && r.unsafeSkipped) warns.push('ZIP 裡有 ' + r.unsafeSkipped + ' 個檔案的路徑不安全（例如含「..」或「:」），會略過。');
     $('#rWarn').innerHTML = warns.map(function (w) { return ic('info', 15) + '<span>' + esc(w) + '</span>'; }).join('<br>');
     show($('#rWarn'), warns.length > 0);
     overList(r ? r.overwriteList || [] : [], r ? r.overwrite : 0, $('#rOverList'), $('#rOverDetails'), $('#rOverSum'));

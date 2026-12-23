@@ -163,6 +163,22 @@ function Test-OcfItemPath {
     $true
 }
 
+# 單一檔名或資料夾名稱：不能有路徑分隔、冒號（NTFS 資料流）、萬用字元、控制字元，
+# 不能以點或空白結尾（Windows 會去掉，「.. 」會變成「..」），也不能是 NUL、CON 這類裝置名稱
+function Test-OcfLeafName {
+    param([string]$Name)
+    if (-not $Name -or $Name -match '[<>:"/\\|?*\x00-\x1f]' -or $Name -match '[. ]$') { return $false }
+    $Name -notmatch '^(con|prn|aux|nul|com\d|lpt\d) *(\.|$)'
+}
+
+# ZIP 內容的相對路徑（\ 分隔）：每一層都要是合法名稱
+function Test-OcfEntryPath {
+    param([string]$Rel)
+    if (-not $Rel) { return $false }
+    foreach ($part in $Rel.Split('\')) { if (-not (Test-OcfLeafName $part)) { return $false } }
+    $true
+}
+
 # PowerShell 單引號字串：' 要寫成 ''
 function ConvertTo-OcfPsQuote { param([string]$Text) "'" + ($Text -replace "'", "''") + "'" }
 
@@ -277,6 +293,9 @@ function Get-OcfComposeZipPath {
     if (-not $Label)  { $Label = 'project' }
     if (-not $NamePattern) { $NamePattern = 'agents-cfg_<ts>_<label>.zip' }
     $name = $NamePattern.Replace('<ts>', (Get-Date -Format 'yyyyMMdd-HHmmss')).Replace('<label>', $Label)
+    if (-not (Test-OcfLeafName $name)) {
+        Throw-OcfUser "ZIP 檔名不合法：$name。標籤和檔名樣式不能有 \ / : * ? `" < > |，也不能帶路徑；要換資料夾請改輸出資料夾" 'BAD_ZIP_NAME'
+    }
     [System.IO.Path]::GetFullPath((Join-Path $ZipDir $name))
 }
 
@@ -497,9 +516,10 @@ function Expand-Ocf {
     $z = [System.IO.Compression.ZipFile]::OpenRead((Get-OcfFullN $Zip))
     try {
         $plan = New-Object System.Collections.Generic.List[object]
-        $new = 0; $over = 0; $bad = 0
+        $new = 0; $over = 0
+        $bad = New-Object System.Collections.Generic.List[string]
         foreach ($fe in $data.Files) {
-            if ($fe.Rel -match '(^|[\\/])\.\.([\\/]|$)' -or $fe.Rel -match '^[a-zA-Z]:' -or $fe.Rel -match '^[\\/]') { $bad++; continue }
+            if (-not (Test-OcfEntryPath $fe.Rel)) { $bad.Add($fe.Rel); continue }
             $dest = Join-Path $rootFull $fe.Rel
             $entry = $z.GetEntry($script:OcfPrefix + $fe.Rel.Replace('\','/'))
             if (-not $entry) { continue }
@@ -511,7 +531,7 @@ function Expand-Ocf {
         if ($DryRun) {
             return [pscustomobject]@{
                 DryRun=$true; TargetRoot=$rootFull; WillCreate=$tr.WillCreate; Manifest=$data.Manifest
-                Count=$plan.Count; New=$new; Overwrite=$over; UnsafeSkipped=$bad
+                Count=$plan.Count; New=$new; Overwrite=$over; UnsafeSkipped=$bad.Count
                 Bytes=[long](($plan | Measure-Object -Property Length -Sum).Sum)
                 OverwriteList=@($plan | Where-Object { $_.Exists } | ForEach-Object { $_.Rel } | Select-Object -First 200)
             }
@@ -520,6 +540,7 @@ function Expand-Ocf {
         $ts = Get-Date -Format 'yyyyMMdd-HHmmss'
         $backupRoot = $null; $backed = 0; $written = 0; $bytes = [long]0
         $failed = New-Object System.Collections.Generic.List[string]
+        foreach ($rel in $bad) { $failed.Add("${rel}：路徑不安全，已略過") }
         foreach ($p in $plan) {
             try {
                 $bp = $null

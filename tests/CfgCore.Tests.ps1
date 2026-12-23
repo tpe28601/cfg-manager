@@ -137,6 +137,48 @@ Describe '覆蓋與失敗（第 5、6、11 項）' {
     }
 }
 
+Describe 'ZIP 檔名與內容路徑' {
+    It '標籤或檔名樣式不能帶路徑或特殊字元：<Label> / <Pattern>' -TestCases @(
+        @{ Label = '..\..\x'; Pattern = '' }
+        @{ Label = 'a/b'; Pattern = '' }
+        @{ Label = 'a:b'; Pattern = '' }
+        @{ Label = "a`tb"; Pattern = '' }
+        @{ Label = 'ok'; Pattern = '..\<label>.zip' }
+        @{ Label = 'ok'; Pattern = 'C:\x\<label>.zip' }
+        @{ Label = 'ok'; Pattern = 'a.zip:<label>' }
+        @{ Label = 'ok'; Pattern = '<label>?.zip' }
+        @{ Label = 'ok'; Pattern = '<date>.zip' }
+        @{ Label = 'ok'; Pattern = 'NUL.zip' }
+        @{ Label = 'ok'; Pattern = 'a.zip.' }
+    ) {
+        param($Label, $Pattern)
+        { Get-OcfComposeZipPath -ZipDir $script:Tmp -NamePattern $Pattern -Label $Label } | Should -Throw '*檔名*'
+    }
+    It '一般的標籤和樣式照舊，指定完整輸出路徑也照舊' {
+        Get-OcfComposeZipPath -ZipDir $script:Tmp -NamePattern 'cfg_<label>.zip' -Label '專案+全域 1.0' | Should -Be (Join-Path $script:Tmp 'cfg_專案+全域 1.0.zip')
+        Split-Path -Leaf (Get-OcfComposeZipPath -ZipDir $script:Tmp) | Should -Match '^agents-cfg_\d{8}-\d{6}_project\.zip$'
+        Get-OcfComposeZipPath -OutZip (Join-Path $script:Tmp 'sub\x.zip') -Label 'a/b' | Should -Be (Join-Path $script:Tmp 'sub\x.zip')
+    }
+    It '還原時略過不安全的路徑，並列在失敗清單' {
+        $zip = Join-Path $script:Tmp 'evil.zip'
+        $z = [System.IO.Compression.ZipFile]::Open($zip, [System.IO.Compression.ZipArchiveMode]::Create)
+        try {
+            foreach ($n in @('manifest.json') + @('good.md', '.opencode/a b.md', 'a.txt:x', 'sub/b.txt::$DATA', '../up.md', 'c/.. /up2.md', 'NUL', 'sub/aux.txt', 'q?.md', 'dot./x.md' | ForEach-Object { $script:OcfPrefix + $_ })) {
+                $s = $z.CreateEntry($n).Open(); $b = [System.Text.Encoding]::UTF8.GetBytes('{}'); $s.Write($b, 0, $b.Length); $s.Dispose()
+            }
+        } finally { $z.Dispose() }
+        $tgt = Join-Path $script:Tmp 'evil-target'
+        $pv = Expand-Ocf -Zip $zip -TargetRoot $tgt -DryRun
+        $pv.Count | Should -Be 2
+        $pv.UnsafeSkipped | Should -Be 8
+        $res = Expand-Ocf -Zip $zip -TargetRoot $tgt
+        $res.Count | Should -Be 2
+        @($res.Failures).Count | Should -Be 8
+        @($res.Failures | Where-Object { $_ -match '不安全' }).Count | Should -Be 8
+        (@(Get-ChildItem -LiteralPath $tgt -Recurse -File -Force | ForEach-Object Name) | Sort-Object) -join '|' | Should -Be 'a b.md|good.md'
+    }
+}
+
 Describe '命令列指令（第 7 項）' {
     It '有設定檔就用 -Profile，單引號會跳脫' {
         $c = Get-OcfCliCommand -Mode pack -Profile "it's" -SourceRoot "C:\a'b" -ZipDir 'D:\z'
