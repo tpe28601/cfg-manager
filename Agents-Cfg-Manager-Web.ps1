@@ -40,6 +40,8 @@ function Send-OcfBytes {
     $Ctx.Response.Headers.Add('X-Content-Type-Options', 'nosniff')
     $Ctx.Response.Headers.Add('Content-Security-Policy', "frame-ancestors 'self' $($script:HubOrigins -join ' ')")
     $Ctx.Response.Headers.Add('Referrer-Policy', 'no-referrer')
+    # 請瀏覽器給這個 origin 獨立的執行緒：工具之間、工具和 Hub 不會互相拖慢
+    $Ctx.Response.Headers.Add('Origin-Agent-Cluster', '?1')
     $Ctx.Response.ContentLength64 = $Bytes.Length
     $Ctx.Response.OutputStream.Write($Bytes, 0, $Bytes.Length)
     $Ctx.Response.OutputStream.Close()
